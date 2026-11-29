@@ -153,7 +153,13 @@ async def role_list(q: CallbackQuery, db):
         await q.answer("Нет доступа", show_alert=True)
         return
     mode = q.data.rsplit(":", 1)[1]
-    await show_roles(q, db, "users" if mode == "users" else "edit")
+    if mode not in {"users", "edit"}:
+        await q.answer("Неизвестный раздел.", show_alert=True)
+        return
+    if mode == "edit" and not await db.is_owner(q.from_user.id):
+        await q.answer("Конструктор прав доступен только владельцу.", show_alert=True)
+        return
+    await show_roles(q, db, mode)
     await q.answer()
 
 
@@ -312,6 +318,9 @@ async def role_remove_start(q: CallbackQuery, db):
 
 @router.callback_query(F.data == "role:cancel")
 async def role_cancel(q: CallbackQuery, db):
+    if not await allowed(db, q.from_user.id):
+        await q.answer("Нет доступа", show_alert=True)
+        return
     ROLE_STATES.pop((q.from_user.id, q.message.chat.id), None)
     await q.message.edit_text("Действие отменено.", reply_markup=role_menu_keyboard(await db.is_owner(q.from_user.id)))
     await q.answer()
@@ -360,6 +369,17 @@ async def role_text_input(m: Message, db):
             await m.answer("Нельзя менять собственную роль через это меню.")
             return
         if step == "remove_target":
+            if not await db.is_owner(m.from_user.id):
+                async with db.pool.acquire() as c:
+                    current = await c.fetchrow(
+                        """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+                           WHERE ur.telegram_id=$1""", target_id
+                    )
+                target_permissions = {k for k, v in dict((current or {}).get("permissions") or {}).items() if v}
+                actor_permissions = set((await db.permissions(m.from_user.id)).keys())
+                if not target_permissions.issubset(actor_permissions):
+                    await m.answer("Нельзя снимать роль с правами выше твоих.")
+                    return
             async with db.pool.acquire() as c:
                 result = await c.execute("DELETE FROM user_roles WHERE telegram_id=$1", target_id)
             ROLE_STATES.pop(key, None)
@@ -402,8 +422,8 @@ async def set_role(m: Message, db, bot):
     user_id, full_name = await role_target(m, db, raw)
     if not user_id:
         return
-    if role_name == "owner" or user_id == await db.get_owner():
-        await m.answer("Нельзя назначить или изменить роль владельца.")
+    if role_name == "owner" or user_id == await db.get_owner() or user_id == m.from_user.id:
+        await m.answer("Нельзя назначить роль владельца или менять собственную роль.")
         return
     async with db.pool.acquire() as c:
         role = await c.fetchrow("SELECT id,permissions FROM roles WHERE name=$1", role_name)
@@ -435,9 +455,20 @@ async def del_role(m: Message, db):
     user_id, full_name = await role_target(m, db, raw)
     if not user_id:
         return
-    if user_id == await db.get_owner():
-        await m.answer("Нельзя снять роль у владельца.")
+    if user_id == await db.get_owner() or user_id == m.from_user.id:
+        await m.answer("Нельзя снимать роль у владельца или менять собственную роль.")
         return
+    if not await db.is_owner(m.from_user.id):
+        async with db.pool.acquire() as c:
+            current = await c.fetchrow(
+                """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+                   WHERE ur.telegram_id=$1""", user_id
+            )
+        target_permissions = {k for k, v in dict((current or {}).get("permissions") or {}).items() if v}
+        actor_permissions = set((await db.permissions(m.from_user.id)).keys())
+        if not target_permissions.issubset(actor_permissions):
+            await m.answer("Нельзя снимать роль с правами выше твоих.")
+            return
     async with db.pool.acquire() as c:
         result = await c.execute("DELETE FROM user_roles WHERE telegram_id=$1", user_id)
     await db.log(m.from_user.id, "role_removed", m.chat.id, user_id)
