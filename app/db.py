@@ -148,7 +148,7 @@ class Database:
                 deputy_role = await conn.fetchval("SELECT id FROM roles WHERE name='deputy'")
                 await conn.execute(
                     """INSERT INTO user_roles(telegram_id,role_id) VALUES($1,$2)
-                       ON CONFLICT(telegram_id) DO UPDATE SET role_id=EXCLUDED.role_id""",
+                       ON CONFLICT(telegram_id,role_id) DO NOTHING""",
                     current_owner, owner_role
                 )
                 # Remove stale wildcard owner roles left by earlier ownership transfers.
