@@ -8,6 +8,7 @@ from app.db import Database
 from app.handlers import common, owner, moderation, roles
 from app.antiflood import AntiFlood
 from app.content_guard import ContentGuard, AntiRaid, router as content_guard_router
+from app.user_tracker import UserTracker
 
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -20,6 +21,7 @@ async def main():
         dp["db"]=db
         anti_raid = AntiRaid()
         dp["anti_raid"] = anti_raid
+        dp.message.middleware(UserTracker())
         dp.message.middleware(ContentGuard())
         dp.message.middleware(AntiFlood())
         dp.include_router(common.router)

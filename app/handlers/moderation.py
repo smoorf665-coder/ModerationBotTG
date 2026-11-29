@@ -1,14 +1,32 @@
 import html
+import re
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from aiogram import Router, Bot, F
+
+from aiogram import Router, Bot
 from aiogram.filters import Command
 from aiogram.types import Message, ChatPermissions
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 router = Router()
+USERNAME_RE = re.compile(r"^@([A-Za-z0-9_]{5,32})$")
+ID_RE = re.compile(r"^-?\d{5,20}$")
+
+@dataclass
+class Target:
+    id: int
+    full_name: str
+    username: str | None = None
+
+    @property
+    def mention(self) -> str:
+        name = html.escape(self.full_name or str(self.id))
+        label = f"{name} (@{html.escape(self.username)})" if self.username else name
+        return f'<a href="tg://user?id={self.id}">{label}</a>'
+
 PERMISSION = {"warn":"warn","warnings":"warn","unwarn":"warn","mute":"mute","unmute":"mute",
-              "ban":"ban","unban":"unban","kick":"kick","modlog":"moderation.manage"}
+              "ban":"ban","unban":"unban","kick":"kick","modlog":"moderation.manage","userinfo":"moderation.manage"}
 
 async def allowed(message: Message, db, permission: str) -> bool:
     if message.chat.type == "private":
@@ -19,19 +37,47 @@ async def allowed(message: Message, db, permission: str) -> bool:
         return False
     return True
 
-async def target_from_reply(message: Message):
-    if not message.reply_to_message or not message.reply_to_message.from_user:
-        await message.answer("Ответьте на сообщение участника этой командой.")
-        return None
-    target = message.reply_to_message.from_user
-    if target.is_bot or target.id == message.from_user.id:
-        await message.answer("Нельзя применить это действие к боту или самому себе.")
-        return None
-    return target
+def split_args(message: Message) -> list[str]:
+    return (message.text or "").split()[1:]
 
-def args(message: Message) -> str:
-    p=(message.text or "").split(maxsplit=1)
-    return p[1].strip() if len(p)>1 else ""
+async def resolve_target(message: Message, db, tokens: list[str], *, required: bool = True):
+    """Reply, numeric Telegram ID, or previously seen @username in this chat."""
+    replied = message.reply_to_message.from_user if message.reply_to_message else None
+    token = tokens[0] if tokens else None
+    explicit = bool(token and (USERNAME_RE.fullmatch(token) or ID_RE.fullmatch(token)))
+    if replied and not explicit:
+        user = replied
+        remaining = tokens
+        target = Target(user.id, user.full_name, user.username)
+    elif explicit:
+        remaining = tokens[1:]
+        if ID_RE.fullmatch(token):
+            user_id = int(token)
+            async with db.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT user_id, full_name, username FROM chat_users WHERE chat_id=$1 AND user_id=$2",
+                    message.chat.id, user_id)
+        else:
+            username = token[1:].lower()
+            async with db.pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT user_id, full_name, username FROM chat_users WHERE chat_id=$1 AND lower(username)=$2",
+                    message.chat.id, username)
+            if not row:
+                await message.answer("Не нашёл этого @username среди участников, которых бот уже видел. Попросите пользователя написать любое сообщение в группе или используйте ответ на его сообщение / Telegram ID.")
+                return None, []
+        if not row:
+            await message.answer("Не нашёл пользователя в базе этого чата. Попросите его написать в группе или используйте ответ на его сообщение.")
+            return None, []
+        target = Target(row["user_id"], row["full_name"] or str(row["user_id"]), row["username"])
+    else:
+        if required:
+            await message.answer("Укажите @username или Telegram ID либо ответьте на сообщение пользователя.")
+        return None, tokens
+    if target.id == message.from_user.id:
+        await message.answer("Нельзя применить это действие к самому себе.")
+        return None, []
+    return target, remaining
 
 def parse_duration(raw: str):
     p=raw.split(maxsplit=1)
@@ -66,65 +112,65 @@ async def deactivate(db,chat_id,user_id,kind):
 @router.message(Command("warn"))
 async def warn(m:Message,db):
     if not await allowed(m,db,"warn"): return
-    t=await target_from_reply(m)
+    t, rest=await resolve_target(m,db,split_args(m))
     if not t:return
-    reason=html.escape(args(m) or "Причина не указана")
-    await record(db,m,t.id,"warn",args(m) or "Причина не указана")
+    reason=" ".join(rest) or "Причина не указана"
+    await record(db,m,t.id,"warn",reason)
     async with db.pool.acquire() as c:
         n=await c.fetchval("""SELECT COUNT(*) FROM punishments WHERE chat_id=$1 AND user_id=$2
             AND kind='warn' AND active=TRUE""",m.chat.id,t.id)
-    await m.answer(f"⚠️ Предупреждение выдано <a href=\"tg://user?id={t.id}\">{html.escape(t.full_name)}</a>. Активных: <b>{n}</b>.\nПричина: {reason}")
+    await m.answer(f"⚠️ Предупреждение выдано {t.mention}. Активных: <b>{n}</b>.\nПричина: {html.escape(reason)}")
 
 @router.message(Command("warnings"))
 async def warnings(m:Message,db):
     if not await allowed(m,db,"warn"):return
-    t=await target_from_reply(m)
+    t, _=await resolve_target(m,db,split_args(m))
     if not t:return
     async with db.pool.acquire() as c:
         rows=await c.fetch("""SELECT id,reason,created_at FROM punishments WHERE chat_id=$1 AND user_id=$2
             AND kind='warn' AND active=TRUE ORDER BY id DESC LIMIT 20""",m.chat.id,t.id)
     if not rows:
-        await m.answer("Активных предупреждений нет.");return
-    await m.answer("<b>Предупреждения:</b>\n"+"\n".join(
+        await m.answer(f"У {t.mention} активных предупреждений нет.");return
+    await m.answer(f"<b>Предупреждения {t.mention}:</b>\n"+"\n".join(
         f"#{r['id']} — {html.escape(r['reason'])} ({r['created_at']:%d.%m.%Y %H:%M})" for r in rows))
 
 @router.message(Command("unwarn"))
 async def unwarn(m:Message,db):
     if not await allowed(m,db,"warn"):return
-    t=await target_from_reply(m)
+    t, rest=await resolve_target(m,db,split_args(m))
     if not t:return
-    raw=args(m)
-    if not raw.isdigit():
-        await m.answer("Использование: /unwarn ID (ответом на сообщение пользователя)");return
+    if not rest or not rest[0].isdigit():
+        await m.answer("Использование: /unwarn @username ID_предупреждения (или ответом: /unwarn ID)");return
+    warning_id=int(rest[0])
     async with db.pool.acquire() as c:
         result=await c.execute("""UPDATE punishments SET active=FALSE WHERE id=$1 AND chat_id=$2
-            AND user_id=$3 AND kind='warn' AND active=TRUE""",int(raw),m.chat.id,t.id)
+            AND user_id=$3 AND kind='warn' AND active=TRUE""",warning_id,m.chat.id,t.id)
     if result.endswith(" 0"):
         await m.answer("Предупреждение не найдено.")
     else:
-        await db.log(m.from_user.id,"unwarn",m.chat.id,t.id,{"warning_id":int(raw)})
-        await m.answer("Предупреждение снято.")
+        await db.log(m.from_user.id,"unwarn",m.chat.id,t.id,{"warning_id":warning_id})
+        await m.answer(f"Предупреждение #{warning_id} снято у {t.mention}.")
 
 @router.message(Command("mute"))
 async def mute(m:Message,db,bot:Bot):
     if not await allowed(m,db,"mute"):return
-    t=await target_from_reply(m)
+    t, rest=await resolve_target(m,db,split_args(m))
     if not t:return
     try:
-        seconds,reason=parse_duration(args(m))
+        seconds,reason=parse_duration(" ".join(rest))
         if await protected_target(bot,m.chat.id,t.id):
             await m.answer("Нельзя ограничить администратора или создателя.");return
         until=datetime.now(timezone.utc)+timedelta(seconds=seconds) if seconds else None
         await bot.restrict_chat_member(m.chat.id,t.id,ChatPermissions(can_send_messages=False),until_date=until)
         await record(db,m,t.id,"mute",reason,until)
-        await m.answer("🔇 Мут выдан"+(f" на {seconds//60} мин." if seconds else " бессрочно.")+f" Причина: {html.escape(reason)}")
+        await m.answer(f"🔇 Мут выдан {t.mention}"+(f" на {seconds//60} мин." if seconds else " бессрочно.")+f" Причина: {html.escape(reason)}")
     except ValueError as e: await m.answer(str(e))
     except (TelegramBadRequest,TelegramForbiddenError) as e: await m.answer(f"Telegram отклонил мут: {html.escape(str(e))}")
 
 @router.message(Command("unmute"))
 async def unmute(m:Message,db,bot:Bot):
     if not await allowed(m,db,"mute"):return
-    t=await target_from_reply(m)
+    t,_=await resolve_target(m,db,split_args(m))
     if not t:return
     try:
         chat=await bot.get_chat(m.chat.id)
@@ -135,49 +181,50 @@ async def unmute(m:Message,db,bot:Bot):
         await bot.restrict_chat_member(m.chat.id,t.id,permissions)
         await deactivate(db,m.chat.id,t.id,"mute")
         await db.log(m.from_user.id,"unmute",m.chat.id,t.id)
-        await m.answer("🔊 Ограничения сняты. Учти: восстановлены общие права группы.")
+        await m.answer(f"🔊 Ограничения сняты у {t.mention}. Учти: восстановлены общие права группы.")
     except (TelegramBadRequest,TelegramForbiddenError) as e: await m.answer(f"Не удалось снять мут: {html.escape(str(e))}")
 
 @router.message(Command("ban"))
 async def ban(m:Message,db,bot:Bot):
     if not await allowed(m,db,"ban"):return
-    t=await target_from_reply(m)
+    t, rest=await resolve_target(m,db,split_args(m))
     if not t:return
     try:
-        seconds,reason=parse_duration(args(m))
+        seconds,reason=parse_duration(" ".join(rest))
         if await protected_target(bot,m.chat.id,t.id):
             await m.answer("Нельзя заблокировать администратора или создателя.");return
         until=datetime.now(timezone.utc)+timedelta(seconds=seconds) if seconds else None
         await bot.ban_chat_member(m.chat.id,t.id,until_date=until)
         await record(db,m,t.id,"ban",reason,until)
-        await m.answer(f"⛔ Пользователь заблокирован. Причина: {html.escape(reason)}")
+        await m.answer(f"⛔ {t.mention} заблокирован. Причина: {html.escape(reason)}")
     except ValueError as e: await m.answer(str(e))
     except (TelegramBadRequest,TelegramForbiddenError) as e: await m.answer(f"Telegram отклонил бан: {html.escape(str(e))}")
 
 @router.message(Command("unban"))
 async def unban(m:Message,db,bot:Bot):
     if not await allowed(m,db,"unban"):return
-    t=await target_from_reply(m)
+    t,_=await resolve_target(m,db,split_args(m))
     if not t:return
     try:
         await bot.unban_chat_member(m.chat.id,t.id,only_if_banned=True)
         await deactivate(db,m.chat.id,t.id,"ban")
         await db.log(m.from_user.id,"unban",m.chat.id,t.id)
-        await m.answer("✅ Блокировка снята.")
+        await m.answer(f"✅ Блокировка {t.mention} снята.")
     except (TelegramBadRequest,TelegramForbiddenError) as e: await m.answer(f"Не удалось снять бан: {html.escape(str(e))}")
 
 @router.message(Command("kick"))
 async def kick(m:Message,db,bot:Bot):
     if not await allowed(m,db,"kick"):return
-    t=await target_from_reply(m)
+    t, rest=await resolve_target(m,db,split_args(m))
     if not t:return
     try:
         if await protected_target(bot,m.chat.id,t.id):
             await m.answer("Нельзя исключить администратора или создателя.");return
         await bot.ban_chat_member(m.chat.id,t.id)
         await bot.unban_chat_member(m.chat.id,t.id,only_if_banned=True)
-        await record(db,m,t.id,"kick",args(m) or "Причина не указана")
-        await m.answer("👢 Пользователь исключён.")
+        reason=" ".join(rest) or "Причина не указана"
+        await record(db,m,t.id,"kick",reason)
+        await m.answer(f"👢 {t.mention} исключён. Причина: {html.escape(reason)}")
     except (TelegramBadRequest,TelegramForbiddenError) as e: await m.answer(f"Не удалось исключить: {html.escape(str(e))}")
 
 @router.message(Command("modlog"))
@@ -189,5 +236,37 @@ async def modlog(m:Message,db):
     if not rows:
         await m.answer("Журнал пуст.");return
     await m.answer("<b>Журнал модерации</b>\n"+"\n".join(
-        f"{r['created_at']:%d.%m %H:%M} — {html.escape(r['action'])} — {r['actor_id']} → {r['target_id'] or '—'}"
+        f"{r['created_at']:%d.%m %H:%M} — {html.escape(r['action'])} — <a href=\"tg://user?id={r['actor_id']}\">модератор</a> → "+
+        (f"<a href=\"tg://user?id={r['target_id']}\">пользователь</a>" if r['target_id'] else "—")
         for r in rows))
+
+@router.message(Command("userinfo"))
+async def userinfo(m:Message,db,bot:Bot):
+    if not await allowed(m,db,"moderation.manage"):return
+    t,_=await resolve_target(m,db,split_args(m))
+    if not t:return
+    try:
+        member=await bot.get_chat_member(m.chat.id,t.id)
+        status={
+            ChatMemberStatus.CREATOR:"Создатель",
+            ChatMemberStatus.ADMINISTRATOR:"Администратор",
+            ChatMemberStatus.MEMBER:"Участник",
+            ChatMemberStatus.RESTRICTED:"Ограничен",
+            ChatMemberStatus.LEFT:"Не состоит в чате",
+            ChatMemberStatus.KICKED:"Заблокирован"
+        }.get(member.status,str(member.status))
+        async with db.pool.acquire() as conn:
+            warns=await conn.fetchval("""SELECT COUNT(*) FROM punishments
+                WHERE chat_id=$1 AND user_id=$2 AND kind='warn' AND active=TRUE""",m.chat.id,t.id)
+            recent=await conn.fetch("""SELECT kind,reason,created_at FROM punishments
+                WHERE chat_id=$1 AND user_id=$2 ORDER BY id DESC LIMIT 5""",m.chat.id,t.id)
+        recent_text="\\n".join(f"• {html.escape(r['kind'])}: {html.escape(r['reason'])} ({r['created_at']:%d.%m.%Y})" for r in recent) or "Нет"
+        username=f"\\nUsername: @{html.escape(t.username)}" if t.username else ""
+        await m.answer(
+            f"<b>Информация о пользователе</b>\\n"
+            f"Профиль: {t.mention}\\nID: <code>{t.id}</code>{username}\\n"
+            f"Статус: <b>{status}</b>\\nАктивных предупреждений: <b>{warns}</b>\\n"
+            f"<b>Последние наказания:</b>\\n{recent_text}"
+        )
+    except (TelegramBadRequest,TelegramForbiddenError) as e:
+        await m.answer(f"Не удалось получить сведения: {html.escape(str(e))}")
