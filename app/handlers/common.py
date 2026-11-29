@@ -18,32 +18,59 @@ def kb(rows):
         for row in rows
     ])
 
-def main_keyboard():
-    return kb([
-        [("🛡 Модерация", "p:mod"), ("👥 Роли", "p:roles")],
-        [("🛡 Защита чата", "p:protect"), ("📋 Журнал", "p:log")],
-        [("⚙️ Настройки", "p:settings"), ("👑 Владелец", "p:owner")],
-        [("❔ Помощь", "p:help")],
-    ])
+def main_keyboard(can_mod=True, can_roles=True, can_settings=True, can_log=True, is_owner=False):
+    rows = []
+    if can_mod:
+        rows.append([("🛡 МОДЕРАЦИЯ", "p:mod")])
+    if can_roles:
+        rows.append([("👥 УПРАВЛЕНИЕ РОЛЯМИ", "p:roles")])
+    if can_settings:
+        rows.append([("🛡 ЗАЩИТА ЧАТА", "p:protect"), ("⚙️ НАСТРОЙКИ", "p:settings")])
+    if can_log:
+        rows.append([("📋 ЖУРНАЛ", "p:log")])
+    if is_owner:
+        rows.append([("👑 ЦЕНТР ВЛАДЕЛЬЦА", "p:owner")])
+    rows.append([("❔ ПОМОЩЬ", "p:help")])
+    return kb(rows)
+
+
+async def main_keyboard_for(db, user_id):
+    return main_keyboard(
+        can_mod=any([await db.has_permission(user_id, p) for p in ("warn", "mute", "ban", "kick", "unban", "moderation.manage")]),
+        can_roles=await db.has_permission(user_id, "roles.manage"),
+        can_settings=await db.has_permission(user_id, "settings.manage"),
+        can_log=await db.has_permission(user_id, "moderation.manage"),
+        is_owner=await db.is_owner(user_id),
+    )
 
 def back(section="home"):
     return kb([[("⬅️ Назад", "p:" + section), ("🏠 Главное меню", "p:home")]])
 
-def moderation_keyboard():
-    return kb([
-        [("⚠️ Выдать варн", "act:warn"), ("🔇 Выдать мут", "act:mute")],
-        [("⛔ Забанить", "act:ban"), ("👢 Кикнуть", "act:kick")],
-        [("🔊 Снять мут", "act:unmute"), ("✅ Разбанить", "act:unban")],
-        [("📑 Предупреждения", "act:warnings"), ("👤 Информация", "act:userinfo")],
-        [("📋 Журнал наказаний", "p:log")],
-        [("⬅️ Назад", "p:home")],
-    ])
+async def moderation_keyboard(db, user_id):
+    rows = []
+    actions = [
+        ("warn", ("⚠️ ВЫДАТЬ ВАРН", "act:warn")),
+        ("mute", ("🔇 ВЫДАТЬ МУТ", "act:mute")),
+        ("ban", ("⛔ ЗАБАНИТЬ", "act:ban")),
+        ("kick", ("👢 КИКНУТЬ", "act:kick")),
+        ("mute", ("🔊 СНЯТЬ МУТ", "act:unmute")),
+        ("unban", ("✅ РАЗБАНИТЬ", "act:unban")),
+        ("warn", ("📑 ПРЕДУПРЕЖДЕНИЯ", "act:warnings")),
+        ("moderation.manage", ("👤 ИНФОРМАЦИЯ", "act:userinfo")),
+    ]
+    visible = [button for permission, button in actions if await db.has_permission(user_id, permission)]
+    for index in range(0, len(visible), 2):
+        rows.append(visible[index:index + 2])
+    if await db.has_permission(user_id, "moderation.manage"):
+        rows.append([("📋 ЖУРНАЛ НАКАЗАНИЙ", "p:log")])
+    rows.append([("↩️ НАЗАД", "p:home")])
+    return kb(rows)
 
 def protection_keyboard():
     return kb([
-        [("🌊 Антифлуд", "cfg:flood"), ("🚨 Антирейд", "cfg:raid")],
-        [("🤬 Фильтр слов", "cfg:words"), ("🖼 Ограничения медиа", "cfg:media")],
-        [("⬅️ Назад", "p:home")],
+        [("🌊 АНТИФЛУД", "cfg:flood"), ("🚨 АНТИРЕЙД", "cfg:raid")],
+        [("🤬 ФИЛЬТР СЛОВ", "cfg:words"), ("🖼 МЕДИА-ФИЛЬТР", "cfg:media")],
+        [("↩️ НАЗАД", "p:home")],
     ])
 
 async def can_open_panel(db, user_id):
@@ -62,10 +89,9 @@ async def can_open_panel(db, user_id):
 
 def settings_keyboard():
     return kb([
-        [("🌊 Антифлуд", "cfg:flood"), ("🚨 Антирейд", "cfg:raid")],
-        [("🤬 Фильтр слов", "cfg:words"), ("🖼 Медиа", "cfg:media")],
-        [("👥 Управление ролями", "p:roles"), ("📋 Журнал", "p:log")],
-        [("⬅️ Назад", "p:home")],
+        [("🌊 АНТИФЛУД", "cfg:flood"), ("🚨 АНТИРЕЙД", "cfg:raid")],
+        [("🤬 ФИЛЬТР СЛОВ", "cfg:words"), ("🖼 МЕДИА-ФИЛЬТР", "cfg:media")],
+        [("↩️ НАЗАД", "p:home")],
     ])
 
 @router.message(CommandStart())
@@ -99,7 +125,7 @@ async def panel(m: Message, db):
     if not await can_open_panel(db, m.from_user.id):
         await m.answer("⛔ Нет доступа к панели.")
         return
-    await m.answer("⚙️ <b>Панель FrostyVibe</b>\nВыберите раздел:", reply_markup=main_keyboard())
+    await m.answer("✦ <b>FROSTYVIBE · CONTROL CENTER</b>\n\nВыберите раздел управления:", reply_markup=await main_keyboard_for(db, m.from_user.id))
 
 @router.callback_query(F.data.startswith("p:"))
 async def panel_callback(q: CallbackQuery, db):
@@ -113,25 +139,30 @@ async def panel_callback(q: CallbackQuery, db):
         await q.answer("Нет доступа к журналу", show_alert=True); return
     if key in ("settings", "protect") and not await db.has_permission(q.from_user.id, "settings.manage"):
         await q.answer("Нет доступа к настройкам", show_alert=True); return
-    if key == "mod" and not any([await db.has_permission(q.from_user.id, p) for p in ("warn", "mute", "ban", "kick", "moderation.manage")]):
+    if key == "mod" and not any([await db.has_permission(q.from_user.id, p) for p in ("warn", "mute", "ban", "kick", "unban", "moderation.manage")]):
         await q.answer("Нет доступа к модерации", show_alert=True); return
+    if key == "owner" and not await db.is_owner(q.from_user.id):
+        await q.answer("Этот раздел доступен только владельцу.", show_alert=True)
+        return
     if key == "home":
-        text = "⚙️ <b>Панель FrostyVibe</b>\nВыберите раздел:"
-        markup = main_keyboard()
+        text = "✦ <b>FROSTYVIBE · CONTROL CENTER</b>\n\nВыберите раздел управления:"
+        markup = await main_keyboard_for(db, q.from_user.id)
     elif key == "mod":
-        text, markup = "🛡 <b>Модерация</b>\nВыбери действие:", moderation_keyboard()
+        text, markup = "✦ <b>MODERATION CENTER</b>\n\nДоступные действия по твоим разрешениям:", await moderation_keyboard(db, q.from_user.id)
     elif key == "protect":
         text, markup = "🛡 <b>Защита чата</b>\nВыбери нужную настройку:", protection_keyboard()
     elif key == "settings":
         text, markup = "⚙️ <b>Настройки</b>\nВсе настройки сгруппированы по разделам:", settings_keyboard()
     elif key == "roles":
-        text = "👥 <b>Управление ролями</b>\nЗдесь можно создавать роли, выдавать их участникам и отдельно настраивать разрешения каждой роли."
-        markup = kb([
-            [("➕ Выдать роль", "role:assign"), ("➕ Создать роль", "role:create")],
-            [("⚙️ Настроить права ролей", "role:list:edit")],
-            [("👤 Список ролей и участников", "role:list:users")],
-            [("⬅️ Назад", "p:home")]
-        ])
+        text = "✦ <b>ROLE CENTER</b>\n\nСоздание ролей, назначение участникам и управление разрешениями."
+        rows = [
+            [("➕ ВЫДАТЬ РОЛЬ", "role:assign"), ("➖ СНЯТЬ РОЛЬ", "role:remove")],
+            [("✨ СОЗДАТЬ РОЛЬ", "role:create")],
+        ]
+        if await db.is_owner(q.from_user.id):
+            rows.append([("⚙️ КОНСТРУКТОР ПРАВ", "role:list:edit")])
+        rows.extend([[("👥 УЧАСТНИКИ ПО РОЛЯМ", "role:list:users")], [("↩️ НАЗАД", "p:home")]])
+        markup = kb(rows)
     elif key == "log":
         text, markup = "📋 <b>Журнал модерации</b>\nПоследние действия можно посмотреть командой /modlog.", back()
     elif key == "owner":
@@ -148,6 +179,9 @@ async def config_menu(q: CallbackQuery, db):
         await q.answer("Нет доступа", show_alert=True)
         return
     key = q.data.split(":", 1)[1]
+    if key not in {"flood", "raid", "words", "media", "floodlimit"}:
+        await q.answer("Неизвестный раздел.", show_alert=True)
+        return
     chat_id = q.message.chat.id
     async with db.pool.acquire() as c:
         if key == "flood":
@@ -172,7 +206,7 @@ async def config_menu(q: CallbackQuery, db):
         elif key == "media":
             row = await c.fetchrow("SELECT media_rules FROM content_guard_settings WHERE chat_id=$1", chat_id)
             rules = dict(row["media_rules"] or {}) if row else {}
-            labels = [("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("document","Документы"),("audio","Аудио")]
+            labels = [("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("videonote","Видео-кружки"),("document","Документы"),("audio","Аудио"),("contact","Контакты"),("location","Геолокация"),("venue","Места"),("poll","Опросы"),("dice","Кубики"),("game","Игры")]
             rows = [[(f"{'🚫' if rules.get(k) else '✅'} {label}", f"media:{k}")] for k,label in labels]
             rows.append([("⬅️ Назад","p:protect")])
             text = "🖼 <b>Ограничения медиа</b>\nНажми на тип, чтобы переключить запрет."
@@ -190,6 +224,9 @@ async def toggle_config(q: CallbackQuery, db):
     if not await db.has_permission(q.from_user.id, "settings.manage") and not await db.is_owner(q.from_user.id):
         await q.answer("Нет доступа", show_alert=True); return
     key = q.data.split(":",1)[1]
+    if key not in {"flood", "raid", "words"}:
+        await q.answer("Неизвестная настройка.", show_alert=True)
+        return
     chat_id = q.message.chat.id
     async with db.pool.acquire() as c:
         if key == "flood":
@@ -240,6 +277,9 @@ async def word_action(q: CallbackQuery, db):
     if not await db.has_permission(q.from_user.id,"settings.manage") and not await db.is_owner(q.from_user.id):
         await q.answer("Нет доступа",show_alert=True); return
     action=q.data.split(":",1)[1]
+    if action not in {"delete", "warn", "mute"}:
+        await q.answer("Неизвестное действие.", show_alert=True)
+        return
     async with db.pool.acquire() as c:
         await c.execute("""INSERT INTO content_guard_settings(chat_id,badword_action) VALUES($1,$2)
             ON CONFLICT(chat_id) DO UPDATE SET badword_action=$2,updated_by=$3,updated_at=NOW()""",
@@ -252,6 +292,9 @@ async def media_toggle(q: CallbackQuery, db):
     if not await db.has_permission(q.from_user.id,"settings.manage") and not await db.is_owner(q.from_user.id):
         await q.answer("Нет доступа",show_alert=True); return
     key=q.data.split(":",1)[1]
+    if key not in {"photo","video","gif","sticker","voice","videonote","document","audio","contact","location","venue","poll","dice","game"}:
+        await q.answer("Неизвестный тип медиа.", show_alert=True)
+        return
     async with db.pool.acquire() as c:
         row=await c.fetchrow("SELECT media_rules FROM content_guard_settings WHERE chat_id=$1",q.message.chat.id)
         rules=dict(row["media_rules"] or {}) if row else {}
@@ -265,7 +308,7 @@ async def media_toggle(q: CallbackQuery, db):
     async with db.pool.acquire() as c:
         row=await c.fetchrow("SELECT media_rules FROM content_guard_settings WHERE chat_id=$1",q.message.chat.id)
     rules=dict(row["media_rules"] or {})
-    labels=[("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("document","Документы"),("audio","Аудио")]
+    labels=[("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("videonote","Видео-кружки"),("document","Документы"),("audio","Аудио"),("contact","Контакты"),("location","Геолокация"),("venue","Места"),("poll","Опросы"),("dice","Кубики"),("game","Игры")]
     rows=[[(f"{'🚫' if rules.get(k) else '✅'} {label}",f"media:{k}")] for k,label in labels]
     rows.append([("⬅️ Назад","p:protect")])
     await q.message.edit_reply_markup(reply_markup=kb(rows))
@@ -274,7 +317,10 @@ async def media_toggle(q: CallbackQuery, db):
 async def moderation_action(q: CallbackQuery, db):
     action=q.data.split(":",1)[1]
     permissions={"warn":"warn","mute":"mute","ban":"ban","kick":"kick","unmute":"mute","unban":"unban","warnings":"warn","userinfo":"moderation.manage"}
-    if not await db.has_permission(q.from_user.id,permissions.get(action,"moderation.manage")):
+    if action not in permissions:
+        await q.answer("Неизвестное действие.", show_alert=True)
+        return
+    if not await db.has_permission(q.from_user.id,permissions[action]):
         await q.answer("Недостаточно прав",show_alert=True); return
     WIZARDS[(q.from_user.id,q.message.chat.id)]={"step":"target","action":action}
     await q.message.edit_text(
@@ -293,6 +339,9 @@ async def choose_duration(q: CallbackQuery):
         state["step"]="custom_duration"
         await q.message.edit_text("Отправь свой срок, например <code>45m</code>, <code>2h</code> или <code>3d</code>.")
     else:
+        if not value.isdigit() or not 60 <= int(value) <= 366 * 86400:
+            await q.answer("Недопустимый срок.", show_alert=True)
+            return
         state["duration"]=int(value)
         state["step"]="reason"
         await q.message.edit_text("Напиши причину наказания одним сообщением или нажми «Без причины».",
@@ -303,6 +352,9 @@ async def choose_duration(q: CallbackQuery):
 async def no_reason(q: CallbackQuery):
     state=WIZARDS.get((q.from_user.id,q.message.chat.id))
     if not state:return
+    if q.data != "reason:none":
+        await q.answer("Неизвестная кнопка.", show_alert=True)
+        return
     state["reason"]="Причина не указана"
     state["step"]="confirm"
     await q.message.edit_text("Подтверди действие:",reply_markup=kb([[("✅ Подтвердить","wiz:apply"),("❌ Отмена","wiz:cancel")]]))
@@ -316,9 +368,17 @@ async def wizard_buttons(q: CallbackQuery, db, bot: Bot):
         WIZARDS.pop(key,None)
         await q.message.edit_text("Действие отменено.",reply_markup=back("mod"))
         await q.answer(); return
+    if q.data != "wiz:apply":
+        await q.answer("Неизвестная кнопка.", show_alert=True); return
     if not state or state.get("step")!="confirm":
         await q.answer("Сценарий устарел.",show_alert=True); return
-    action=state["action"]; target=state["target"]; reason=state.get("reason","Причина не указана")
+    action=state["action"]
+    permission_map={"warn":"warn","mute":"mute","ban":"ban","kick":"kick","unmute":"mute","unban":"unban","warnings":"warn","userinfo":"moderation.manage"}
+    if action not in permission_map or not await db.has_permission(q.from_user.id, permission_map[action]):
+        WIZARDS.pop(key,None)
+        await q.answer("Твои права изменились. Начни заново.", show_alert=True)
+        return
+    target=state["target"]; reason=state.get("reason","Причина не указана")
     try:
         if action in ("mute","ban","kick") and await is_admin(bot,q.message.chat.id,target["id"]):
             await q.answer("Нельзя применить это действие к администратору.",show_alert=True); return
@@ -426,6 +486,10 @@ async def wizard_input(m: Message, db):
         await m.answer("Проверь действие и подтверди его:",reply_markup=kb([
             [("✅ Подтвердить","wiz:apply"),("❌ Отмена","wiz:cancel")]]))
     elif step=="floodlimit":
+        if not await db.has_permission(m.from_user.id, "settings.manage"):
+            WIZARDS.pop(key,None)
+            await m.answer("⛔ Настройка доступна только управляющим.")
+            return
         parts=(m.text or "").split()
         if len(parts)!=2 or not all(x.isdigit() for x in parts):
             await m.answer("Нужно два числа, например: 6 8."); return

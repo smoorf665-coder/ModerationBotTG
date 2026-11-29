@@ -100,9 +100,9 @@ CREATE INDEX IF NOT EXISTS idx_owner_transfer_pending ON owner_transfer(status,e
 INSERT INTO roles(name, permissions, is_system) VALUES
 ('owner', '{"*": true}', TRUE),
 ('deputy', '{"roles.manage": true, "moderation.manage": true, "settings.manage": true, "warn": true, "mute": true, "ban": true, "unban": true, "kick": true}', TRUE),
-('moderator', '{"warn": true, "mute": true, "ban": true, "unban": true, "kick": true, "moderation.manage": true}', TRUE),
+('moderator', '{"warn": true, "mute": true, "moderation.manage": true}', TRUE),
 ('helper', '{"warn": true}', TRUE)
-ON CONFLICT (name) DO UPDATE SET permissions=EXCLUDED.permissions WHERE roles.is_system=TRUE;
+ON CONFLICT (name) DO NOTHING;
 """
 
 class Database:
@@ -123,6 +123,13 @@ class Database:
                         raise RuntimeError("Set INITIAL_OWNER_ID for the first database startup")
                     await conn.execute("INSERT INTO bot_owner(id,telegram_id) VALUES(1,$1)", initial_owner_id)
                     current_owner = initial_owner_id
+                # Migrate only the untouched legacy moderator defaults. Any customized
+                # permission set is preserved across restarts.
+                await conn.execute(
+                    """UPDATE roles SET permissions='{"warn":true,"mute":true,"moderation.manage":true}'::jsonb
+                       WHERE name='moderator' AND is_system=TRUE
+                         AND permissions='{"warn":true,"mute":true,"ban":true,"unban":true,"kick":true,"moderation.manage":true}'::jsonb"""
+                )
                 owner_role = await conn.fetchval("SELECT id FROM roles WHERE name='owner'")
                 deputy_role = await conn.fetchval("SELECT id FROM roles WHERE name='deputy'")
                 await conn.execute(

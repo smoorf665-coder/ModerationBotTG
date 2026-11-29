@@ -30,14 +30,18 @@ def kb(rows):
     ])
 
 
-def role_menu_keyboard():
-    return kb([
+def role_menu_keyboard(is_owner=False):
+    rows = [
         [("➕ Выдать роль", "role:assign"), ("➖ Снять роль", "role:remove")],
-        [("🆕 Создать роль", "role:create")],
-        [("⚙️ Настроить права ролей", "role:list:edit")],
-        [("👤 Список ролей и участников", "role:list:users")],
-        [("⬅️ Назад", "p:home")],
+        [("✨ Создать новую роль", "role:create")],
+    ]
+    if is_owner:
+        rows.append([("⚙️ Конструктор прав ролей", "role:list:edit")])
+    rows.extend([
+        [("👥 Участники по ролям", "role:list:users")],
+        [("↩️ В главное меню", "p:home")],
     ])
+    return kb(rows)
 
 
 async def allowed(db, user_id):
@@ -46,17 +50,19 @@ async def allowed(db, user_id):
 
 async def show_roles(q, db, mode="edit"):
     async with db.pool.acquire() as c:
-        rows = await c.fetch("SELECT id,name,is_system FROM roles WHERE name <> 'owner' ORDER BY is_system DESC,name")
+        rows = await c.fetch("SELECT id,name,is_system,permissions FROM roles WHERE name <> 'owner' ORDER BY is_system DESC,name")
     if not rows:
-        await q.message.edit_text("Пока нет доступных ролей.", reply_markup=role_menu_keyboard())
+        await q.message.edit_text("Пока нет доступных ролей.", reply_markup=role_menu_keyboard(await db.is_owner(q.from_user.id)))
         return
     buttons = []
     for row in rows[:40]:
-        label = ("🛠 " if row["is_system"] else "🏷 ") + row["name"]
+        active = sum(1 for value in dict(row["permissions"] or {}).values() if value)
+        label = ("🛠" if row["is_system"] else "✦") + f" {row['name']} · {active} прав"
         action = "role:edit:" if mode == "edit" else "role:users:"
         buttons.append([(label, action + str(row["id"]))])
-    buttons.append([("⬅️ К ролям", "role:home")])
-    title = "⚙️ <b>Выбери роль для настройки прав</b>" if mode == "edit" else "👤 <b>Выбери роль, чтобы посмотреть участников</b>"
+    buttons.append([("↩️ Назад к ролям", "role:home")])
+    title = ("⚙️ <b>КОНСТРУКТОР ПРАВ</b>\\nВыбери роль, чтобы настроить доступы."
+             if mode == "edit" else "👥 <b>СОСТАВ РОЛЕЙ</b>\\nВыбери роль, чтобы увидеть участников.")
     await q.message.edit_text(title, reply_markup=kb(buttons))
 
 
@@ -103,7 +109,7 @@ async def list_roles(m: Message, db):
     for row in rows:
         active = [PERMISSIONS.get(k, k) for k, v in dict(row["permissions"] or {}).items() if v and k in PERMISSIONS]
         lines.append(f"• <b>{html.escape(row['name'])}</b> — {', '.join(active) if active else 'без прав'}")
-    await m.answer("<b>Роли</b>\n" + "\n".join(lines), reply_markup=role_menu_keyboard())
+    await m.answer("👥 <b>РОЛИ СЕРВЕРА</b>\n\n" + "\n".join(lines), reply_markup=role_menu_keyboard(await db.is_owner(m.from_user.id)))
 
 
 @router.callback_query(F.data == "role:home")
@@ -111,7 +117,7 @@ async def role_home(q: CallbackQuery, db):
     if not await allowed(db, q.from_user.id):
         await q.answer("Нет доступа", show_alert=True)
         return
-    await q.message.edit_text("👥 <b>Управление ролями</b>\nВыбери действие:", reply_markup=role_menu_keyboard())
+    await q.message.edit_text("✦ <b>FROSTYVIBE · ROLE CENTER</b>\n\nВыбери действие:", reply_markup=role_menu_keyboard(await db.is_owner(q.from_user.id)))
     await q.answer()
 
 
@@ -147,7 +153,13 @@ async def role_list(q: CallbackQuery, db):
         await q.answer("Нет доступа", show_alert=True)
         return
     mode = q.data.rsplit(":", 1)[1]
-    await show_roles(q, db, "users" if mode == "users" else "edit")
+    if mode not in {"users", "edit"}:
+        await q.answer("Неизвестный раздел.", show_alert=True)
+        return
+    if mode == "edit" and not await db.is_owner(q.from_user.id):
+        await q.answer("Конструктор прав доступен только владельцу.", show_alert=True)
+        return
+    await show_roles(q, db, mode)
     await q.answer()
 
 
@@ -167,7 +179,9 @@ async def render_role_editor(q: CallbackQuery, db, role_id: int):
         rows.append([("🗑 Удалить роль", f"role:delete:{role_id}")])
     rows.append([("⬅️ К списку ролей", "role:list:edit")])
     await q.message.edit_text(
-        f"⚙️ <b>Права роли: {html.escape(role['name'])}</b>\\nНажимай на разрешения, чтобы включать и выключать их.",
+        f"✦ <b>ROLE BUILDER</b>\n<b>{html.escape(role['name'])}</b>\n\n"
+        f"Активных разрешений: <b>{sum(1 for value in permissions.values() if value)}</b>\n"
+        "Нажимай на переключатели ниже. Изменения сохраняются сразу.",
         reply_markup=kb(rows)
     )
 
@@ -212,8 +226,8 @@ async def role_permission_toggle(q: CallbackQuery, db):
 
 @router.callback_query(F.data.startswith("role:delete:"))
 async def role_delete(q: CallbackQuery, db):
-    if not await allowed(db, q.from_user.id):
-        await q.answer("Нет доступа", show_alert=True)
+    if not await db.is_owner(q.from_user.id):
+        await q.answer("Удалять роли может только владелец.", show_alert=True)
         return
     role_id = int(q.data.rsplit(":", 1)[1])
     async with db.pool.acquire() as c:
@@ -285,9 +299,9 @@ async def role_assign_select(q: CallbackQuery, db):
     await db.log(q.from_user.id, "role_assigned", q.message.chat.id, target["id"], {"role": role["name"]})
     ROLE_STATES.pop((q.from_user.id, q.message.chat.id), None)
     await q.message.edit_text(
-        f"✅ Роль <b>{html.escape(role['name'])}</b> выдана пользователю "
+        f"✦ <b>РОЛЬ НАЗНАЧЕНА</b>\nРоль: <b>{html.escape(role['name'])}</b>\nПользователь: "
         f"<a href=\"tg://user?id={target['id']}\">{html.escape(target['name'])}</a>.",
-        reply_markup=role_menu_keyboard()
+        reply_markup=role_menu_keyboard(await db.is_owner(q.from_user.id))
     )
     await q.answer("Роль назначена")
 
@@ -303,9 +317,12 @@ async def role_remove_start(q: CallbackQuery, db):
 
 
 @router.callback_query(F.data == "role:cancel")
-async def role_cancel(q: CallbackQuery):
+async def role_cancel(q: CallbackQuery, db):
+    if not await allowed(db, q.from_user.id):
+        await q.answer("Нет доступа", show_alert=True)
+        return
     ROLE_STATES.pop((q.from_user.id, q.message.chat.id), None)
-    await q.message.edit_text("Действие отменено.", reply_markup=role_menu_keyboard())
+    await q.message.edit_text("Действие отменено.", reply_markup=role_menu_keyboard(await db.is_owner(q.from_user.id)))
     await q.answer()
 
 
@@ -339,7 +356,7 @@ async def role_text_input(m: Message, db):
                     return
                 raise
         ROLE_STATES.pop(key, None)
-        await m.answer(f"✅ Роль <b>{html.escape(name)}</b> создана. Она уже добавлена в список ролей.", reply_markup=role_menu_keyboard())
+        await m.answer(f"✦ <b>Роль создана</b>\n<b>{html.escape(name)}</b> автоматически добавлена в меню выдачи.", reply_markup=role_menu_keyboard(await db.is_owner(m.from_user.id)))
         return
     if step in ("assign_target", "remove_target"):
         target_id, full_name = await role_target(m, db, None if m.reply_to_message else (m.text or "").strip())
@@ -348,7 +365,21 @@ async def role_text_input(m: Message, db):
         if target_id == await db.get_owner():
             await m.answer("Нельзя менять роль владельца.")
             return
+        if target_id == m.from_user.id:
+            await m.answer("Нельзя менять собственную роль через это меню.")
+            return
         if step == "remove_target":
+            if not await db.is_owner(m.from_user.id):
+                async with db.pool.acquire() as c:
+                    current = await c.fetchrow(
+                        """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+                           WHERE ur.telegram_id=$1""", target_id
+                    )
+                target_permissions = {k for k, v in (dict(current["permissions"] or {}) if current else {}).items() if v}
+                actor_permissions = set((await db.permissions(m.from_user.id)).keys())
+                if not target_permissions.issubset(actor_permissions):
+                    await m.answer("Нельзя снимать роль с правами выше твоих.")
+                    return
             async with db.pool.acquire() as c:
                 result = await c.execute("DELETE FROM user_roles WHERE telegram_id=$1", target_id)
             ROLE_STATES.pop(key, None)
@@ -356,7 +387,7 @@ async def role_text_input(m: Message, db):
             await m.answer(
                 f"Роль снята у <a href=\"tg://user?id={target_id}\">{html.escape(full_name or str(target_id))}</a>."
                 if not result.endswith(" 0") else "У этого пользователя не было роли.",
-                reply_markup=role_menu_keyboard()
+                reply_markup=role_menu_keyboard(await db.is_owner(m.from_user.id))
             )
             return
         if target_id == m.from_user.id:
@@ -391,8 +422,8 @@ async def set_role(m: Message, db, bot):
     user_id, full_name = await role_target(m, db, raw)
     if not user_id:
         return
-    if role_name == "owner" or user_id == await db.get_owner():
-        await m.answer("Нельзя назначить или изменить роль владельца.")
+    if role_name == "owner" or user_id == await db.get_owner() or user_id == m.from_user.id:
+        await m.answer("Нельзя назначить роль владельца или менять собственную роль.")
         return
     async with db.pool.acquire() as c:
         role = await c.fetchrow("SELECT id,permissions FROM roles WHERE name=$1", role_name)
@@ -411,7 +442,7 @@ async def set_role(m: Message, db, bot):
             user_id, role["id"], m.from_user.id
         )
     await db.log(m.from_user.id, "role_assigned", m.chat.id, user_id, {"role": role_name})
-    await m.answer(f'✅ Пользователю <a href="tg://user?id={user_id}">{html.escape(full_name or str(user_id))}</a> назначена роль {html.escape(role_name)}.')
+    await m.answer(f'✦ Роль <b>{html.escape(role_name)}</b> назначена пользователю <a href="tg://user?id={user_id}">{html.escape(full_name or str(user_id))}</a>.')
 
 
 @router.message(Command("delrole"))
@@ -424,11 +455,22 @@ async def del_role(m: Message, db):
     user_id, full_name = await role_target(m, db, raw)
     if not user_id:
         return
-    if user_id == await db.get_owner():
-        await m.answer("Нельзя снять роль у владельца.")
+    if user_id == await db.get_owner() or user_id == m.from_user.id:
+        await m.answer("Нельзя снимать роль у владельца или менять собственную роль.")
         return
+    if not await db.is_owner(m.from_user.id):
+        async with db.pool.acquire() as c:
+            current = await c.fetchrow(
+                """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+                   WHERE ur.telegram_id=$1""", user_id
+            )
+        target_permissions = {k for k, v in dict((current or {}).get("permissions") or {}).items() if v}
+        actor_permissions = set((await db.permissions(m.from_user.id)).keys())
+        if not target_permissions.issubset(actor_permissions):
+            await m.answer("Нельзя снимать роль с правами выше твоих.")
+            return
     async with db.pool.acquire() as c:
         result = await c.execute("DELETE FROM user_roles WHERE telegram_id=$1", user_id)
     await db.log(m.from_user.id, "role_removed", m.chat.id, user_id)
     mention = f'<a href="tg://user?id={user_id}">{html.escape(full_name or str(user_id))}</a>'
-    await m.answer(f"Роль снята у {mention}." if not result.endswith(" 0") else f"У {mention} не было роли.")
+    await m.answer(f"✦ Роль снята у {mention}." if not result.endswith(" 0") else f"У {mention} не было роли.")
