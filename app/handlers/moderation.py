@@ -66,10 +66,13 @@ async def resolve_target(message: Message, db, tokens: list[str], *, required: b
             if not row:
                 await message.answer("Не нашёл этого @username среди участников, которых бот уже видел. Попросите пользователя написать любое сообщение в группе или используйте ответ на его сообщение / Telegram ID.")
                 return None, []
-        if not row:
-            await message.answer("Не нашёл пользователя в базе этого чата. Попросите его написать в группе или используйте ответ на его сообщение.")
-            return None, []
-        target = Target(row["user_id"], row["full_name"] or str(row["user_id"]), row["username"])
+        if ID_RE.fullmatch(token) and not row:
+            target = Target(user_id, str(user_id), None)
+        else:
+            if not row:
+                await message.answer("Не нашёл этот @username среди пользователей, которых бот уже видел. Попросите пользователя написать в группе или используйте его Telegram ID.")
+                return None, []
+            target = Target(row["user_id"], row["full_name"] or str(row["user_id"]), row["username"])
     else:
         if required:
             await message.answer("Укажите @username или Telegram ID либо ответьте на сообщение пользователя.")
