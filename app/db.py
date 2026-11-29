@@ -19,6 +19,15 @@ CREATE TABLE IF NOT EXISTS user_roles (
     assigned_by BIGINT,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS chat_users (
+    chat_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    full_name TEXT NOT NULL,
+    username TEXT,
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY(chat_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_chat_users_username ON chat_users(chat_id,lower(username));
 CREATE TABLE IF NOT EXISTS punishments (
     id BIGSERIAL PRIMARY KEY,
     chat_id BIGINT NOT NULL,
