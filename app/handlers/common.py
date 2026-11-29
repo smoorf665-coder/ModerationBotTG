@@ -7,6 +7,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton, ChatPermissions
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.dispatcher.event.bases import SkipHandler
 
 router = Router()
 WIZARDS = {}
@@ -345,7 +346,8 @@ async def deactivate(db,chat_id,user_id,kind):
 async def wizard_input(m: Message, db):
     key=(m.from_user.id,m.chat.id)
     state=WIZARDS.get(key)
-    if not state:return
+    if not state:
+        raise SkipHandler
     step=state.get("step")
     if step=="target":
         raw=(m.text or "").strip()
