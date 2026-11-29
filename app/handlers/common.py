@@ -125,8 +125,13 @@ async def panel_callback(q: CallbackQuery, db):
     elif key == "settings":
         text, markup = "⚙️ <b>Настройки</b>\nВсе настройки сгруппированы по разделам:", settings_keyboard()
     elif key == "roles":
-        text = "👥 <b>Роли</b>\nПосмотреть роли: /roles\nНазначить: /setrole @username moderator\nСнять: /delrole @username"
-        markup = back()
+        text = "👥 <b>Управление ролями</b>\nЗдесь можно создавать роли, выдавать их участникам и отдельно настраивать разрешения каждой роли."
+        markup = kb([
+            [("➕ Выдать роль", "role:assign"), ("➕ Создать роль", "role:create")],
+            [("⚙️ Настроить права ролей", "role:list:edit")],
+            [("👤 Список ролей и участников", "role:list:users")],
+            [("⬅️ Назад", "p:home")]
+        ])
     elif key == "log":
         text, markup = "📋 <b>Журнал модерации</b>\nПоследние действия можно посмотреть командой /modlog.", back()
     elif key == "owner":
