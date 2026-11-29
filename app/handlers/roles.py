@@ -80,10 +80,7 @@ async def role_target(m: Message, db, raw: str | None):
                 "SELECT full_name FROM chat_users WHERE chat_id=$1 AND user_id=$2",
                 m.chat.id, user_id
             )
-        if row:
-            return user_id, row["full_name"]
-        await m.answer("Не нашёл ID в базе этого чата. Ответь на сообщение пользователя или попроси его написать в группе.")
-        return None, None
+        return user_id, row["full_name"] if row else str(user_id)
     if re.fullmatch(r"@[A-Za-z0-9_]{5,32}", raw):
         async with db.pool.acquire() as c:
             row = await c.fetchrow(
@@ -252,13 +249,28 @@ async def role_users(q: CallbackQuery, db):
     role_id = int(q.data.rsplit(":", 1)[1])
     async with db.pool.acquire() as c:
         role = await c.fetchrow("SELECT name FROM roles WHERE id=$1", role_id)
-        users = await c.fetch("SELECT telegram_id FROM user_roles WHERE role_id=$1 ORDER BY assigned_at DESC LIMIT 30", role_id)
+        users = await c.fetch(
+            """SELECT ur.telegram_id,
+                      COALESCE(cu.full_name, ur.telegram_id::text) AS full_name,
+                      cu.username
+               FROM user_roles ur
+               LEFT JOIN chat_users cu ON cu.user_id=ur.telegram_id AND cu.chat_id=$2
+               WHERE ur.role_id=$1
+               ORDER BY ur.assigned_at DESC LIMIT 100""",
+            role_id, q.message.chat.id
+        )
     if not role:
         await q.answer("Роль не найдена.", show_alert=True)
         return
-    lines = [f"• <a href=\"tg://user?id={r['telegram_id']}\">{r['telegram_id']}</a>" for r in users]
+    lines = [
+        f"• <a href=\"tg://user?id={r['telegram_id']}\">{html.escape(r['full_name'])}</a>"
+        + (f" · @{html.escape(r['username'])}" if r["username"] else "")
+        for r in users
+    ]
     await q.message.edit_text(
-        f"👤 <b>Участники с ролью {html.escape(role['name'])}</b>\n" + ("\n".join(lines) if lines else "Пока никому не выдана."),
+        f"👤 <b>Участники с ролью {html.escape(role['name'])}</b>\n"
+        f"Назначено: <b>{len(users)}</b>\n\n"
+        + ("\n".join(lines) if lines else "Пока никому не выдана."),
         reply_markup=kb([[("⬅️ К списку ролей", "role:list:users")]])
     )
     await q.answer()
@@ -292,7 +304,7 @@ async def role_assign_select(q: CallbackQuery, db):
         await c.execute(
             """INSERT INTO user_roles(telegram_id,role_id,assigned_by)
                VALUES($1,$2,$3)
-               ON CONFLICT(telegram_id) DO UPDATE SET role_id=EXCLUDED.role_id,
+               ON CONFLICT(telegram_id,role_id) DO UPDATE SET
                assigned_by=EXCLUDED.assigned_by,assigned_at=NOW()""",
             target["id"], role_id, q.from_user.id
         )
@@ -437,7 +449,7 @@ async def set_role(m: Message, db, bot):
             return
         await c.execute(
             """INSERT INTO user_roles(telegram_id,role_id,assigned_by)
-               VALUES($1,$2,$3) ON CONFLICT(telegram_id) DO UPDATE SET role_id=EXCLUDED.role_id,
+               VALUES($1,$2,$3) ON CONFLICT(telegram_id,role_id) DO UPDATE SET
                assigned_by=EXCLUDED.assigned_by,assigned_at=NOW()""",
             user_id, role["id"], m.from_user.id
         )
