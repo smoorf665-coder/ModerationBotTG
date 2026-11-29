@@ -301,7 +301,7 @@ async def role_assign_select(q: CallbackQuery, db):
     await q.message.edit_text(
         f"✦ <b>РОЛЬ НАЗНАЧЕНА</b>\nРоль: <b>{html.escape(role['name'])}</b>\nПользователь: "
         f"<a href=\"tg://user?id={target['id']}\">{html.escape(target['name'])}</a>.",
-        reply_markup=role_menu_keyboard()
+        reply_markup=role_menu_keyboard(await db.is_owner(q.from_user.id))
     )
     await q.answer("Роль назначена")
 
