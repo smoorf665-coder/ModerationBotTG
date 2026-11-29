@@ -46,6 +46,13 @@ def protection_keyboard():
         [("⬅️ Назад", "p:home")],
     ])
 
+async def can_open_panel(db, user_id):
+    checks = ("settings.manage", "roles.manage", "moderation.manage", "warn", "mute", "ban", "kick", "unban")
+    for permission in checks:
+        if await db.has_permission(user_id, permission):
+            return True
+    return False
+
 def settings_keyboard():
     return kb([
         [("🌊 Антифлуд", "cfg:flood"), ("🚨 Антирейд", "cfg:raid")],
