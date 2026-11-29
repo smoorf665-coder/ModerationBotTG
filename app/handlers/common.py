@@ -53,6 +53,13 @@ async def can_open_panel(db, user_id):
             return True
     return False
 
+async def can_open_panel(db, user_id):
+    checks = ('settings.manage', 'roles.manage', 'moderation.manage', 'warn', 'mute', 'ban', 'kick', 'unban')
+    for permission in checks:
+        if await db.has_permission(user_id, permission):
+            return True
+    return False
+
 def settings_keyboard():
     return kb([
         [("🌊 Антифлуд", "cfg:flood"), ("🚨 Антирейд", "cfg:raid")],
@@ -89,17 +96,25 @@ async def help_cmd(m: Message):
 
 @router.message(Command("panel"))
 async def panel(m: Message, db):
-    if not await db.has_permission(m.from_user.id, "settings.manage") and not await db.is_owner(m.from_user.id):
+    if not await can_open_panel(db, m.from_user.id):
         await m.answer("⛔ Нет доступа к панели.")
         return
     await m.answer("⚙️ <b>Панель FrostyVibe</b>\nВыберите раздел:", reply_markup=main_keyboard())
 
 @router.callback_query(F.data.startswith("p:"))
 async def panel_callback(q: CallbackQuery, db):
-    if not await db.has_permission(q.from_user.id, "settings.manage") and not await db.is_owner(q.from_user.id):
+    if not await can_open_panel(db, q.from_user.id):
         await q.answer("Нет доступа", show_alert=True)
         return
     key = q.data.split(":", 1)[1]
+    if key == "roles" and not await db.has_permission(q.from_user.id, "roles.manage"):
+        await q.answer("Нет доступа к управлению ролями", show_alert=True); return
+    if key == "log" and not await db.has_permission(q.from_user.id, "moderation.manage"):
+        await q.answer("Нет доступа к журналу", show_alert=True); return
+    if key in ("settings", "protect") and not await db.has_permission(q.from_user.id, "settings.manage"):
+        await q.answer("Нет доступа к настройкам", show_alert=True); return
+    if key == "mod" and not any([await db.has_permission(q.from_user.id, p) for p in ("warn", "mute", "ban", "kick", "moderation.manage")]):
+        await q.answer("Нет доступа к модерации", show_alert=True); return
     if key == "home":
         text = "⚙️ <b>Панель FrostyVibe</b>\nВыберите раздел:"
         markup = main_keyboard()
