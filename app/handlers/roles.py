@@ -375,7 +375,7 @@ async def role_text_input(m: Message, db):
                         """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
                            WHERE ur.telegram_id=$1""", target_id
                     )
-                target_permissions = {k for k, v in dict((current or {}).get("permissions") or {}).items() if v}
+                target_permissions = {k for k, v in (dict(current["permissions"] or {}) if current else {}).items() if v}
                 actor_permissions = set((await db.permissions(m.from_user.id)).keys())
                 if not target_permissions.issubset(actor_permissions):
                     await m.answer("Нельзя снимать роль с правами выше твоих.")
