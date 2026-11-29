@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS chat_settings (
 );
 CREATE TABLE IF NOT EXISTS content_guard_settings (
     chat_id BIGINT PRIMARY KEY,
-    media_rules JSONB NOT NULL DEFAULT '{"photo":false,"video":false,"gif":false,"sticker":false,"voice":false,"videonote":false,"document":false,"audio":false}'::jsonb,
+    media_rules JSONB NOT NULL DEFAULT '{"photo":false,"video":false,"gif":false,"sticker":false,"voice":false,"videonote":false,"document":false,"audio":false,"contact":false,"location":false,"venue":false,"poll":false,"dice":false,"game":false}'::jsonb,
     badwords_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     badword_action TEXT NOT NULL DEFAULT 'delete' CHECK (badword_action IN ('delete','warn','mute')),
     mute_seconds INTEGER NOT NULL DEFAULT 600,
