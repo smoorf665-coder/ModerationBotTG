@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from aiogram import Router, Bot
 from aiogram.filters import Command
-from aiogram.types import Message, ChatPermissions
+from aiogram.types import Message, ChatPermissions, ChatMemberUpdated
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
@@ -92,8 +92,23 @@ def parse_duration(raw: str):
     return None, raw or "Причина не указана"
 
 async def protected_target(bot: Bot, chat_id: int, target_id: int) -> bool:
-    member=await bot.get_chat_member(chat_id,target_id)
+    try:
+        member=await bot.get_chat_member(chat_id,target_id)
+    except (TelegramBadRequest, TelegramForbiddenError):
+        return False
     return member.status in (ChatMemberStatus.CREATOR,ChatMemberStatus.ADMINISTRATOR)
+
+async def queue_pending_mute(db, message: Message, target: Target, reason: str, until):
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO pending_mutes(chat_id,user_id,reason,moderator_id,expires_at)
+               VALUES($1,$2,$3,$4,$5)
+               ON CONFLICT(chat_id,user_id) DO UPDATE SET reason=EXCLUDED.reason,
+                 moderator_id=EXCLUDED.moderator_id,expires_at=EXCLUDED.expires_at,created_at=NOW()""",
+            message.chat.id, target.id, reason, message.from_user.id, until
+        )
+    await db.log(message.from_user.id, "mute_queued", message.chat.id, target.id,
+                 {"reason": reason, "expires_at": until.isoformat() if until else None})
 
 async def record(db,message,target_id,kind,reason,until=None):
     async with db.pool.acquire() as conn:
@@ -161,6 +176,17 @@ async def mute(m:Message,db,bot:Bot):
         if await protected_target(bot,m.chat.id,t.id):
             await m.answer("Нельзя ограничить администратора или создателя.");return
         until=datetime.now(timezone.utc)+timedelta(seconds=seconds) if seconds else None
+        try:
+            member=await bot.get_chat_member(m.chat.id,t.id)
+            absent=member.status in (ChatMemberStatus.LEFT,ChatMemberStatus.KICKED)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            absent=True
+        if absent:
+            await queue_pending_mute(db,m,t,reason,until)
+            await m.answer(f"🕒 Отложенный мут сохранён для {t.mention}. Он автоматически применится при вступлении"
+                           +(f" на оставшееся время ({seconds//60} мин. от момента выдачи)." if seconds else " бессрочно.")
+                           + f" Причина: {html.escape(reason)}")
+            return
         await bot.restrict_chat_member(m.chat.id,t.id,ChatPermissions(can_send_messages=False),until_date=until)
         await record(db,m,t.id,"mute",reason,until)
         await m.answer(f"🔇 Мут выдан {t.mention}"+(f" на {seconds//60} мин." if seconds else " бессрочно.")+f" Причина: {html.escape(reason)}")
@@ -179,6 +205,8 @@ async def unmute(m:Message,db,bot:Bot):
             can_send_voice_notes=True,can_send_polls=True,can_send_other_messages=True,
             can_add_web_page_previews=True)
         await bot.restrict_chat_member(m.chat.id,t.id,permissions)
+        async with db.pool.acquire() as conn:
+            await conn.execute("DELETE FROM pending_mutes WHERE chat_id=$1 AND user_id=$2",m.chat.id,t.id)
         await deactivate(db,m.chat.id,t.id,"mute")
         await db.log(m.from_user.id,"unmute",m.chat.id,t.id)
         await m.answer(f"🔊 Ограничения сняты у {t.mention}. Учти: восстановлены общие права группы.")
@@ -270,3 +298,44 @@ async def userinfo(m:Message,db,bot:Bot):
         )
     except (TelegramBadRequest,TelegramForbiddenError) as e:
         await m.answer(f"Не удалось получить сведения: {html.escape(str(e))}")
+
+
+@router.chat_member()
+async def apply_queued_mute(event: ChatMemberUpdated, db, bot: Bot):
+    """Apply a saved mute when a previously absent user joins this chat."""
+    if event.chat.type == "private":
+        return
+    old_status = event.old_chat_member.status
+    new_status = event.new_chat_member.status
+    joined = new_status in (ChatMemberStatus.MEMBER, ChatMemberStatus.RESTRICTED)
+    was_absent = old_status in (ChatMemberStatus.LEFT, ChatMemberStatus.KICKED)
+    if not (joined and was_absent):
+        return
+    user_id = event.new_chat_member.user.id
+    async with db.pool.acquire() as conn:
+        pending = await conn.fetchrow(
+            "SELECT reason,moderator_id,expires_at FROM pending_mutes WHERE chat_id=$1 AND user_id=$2",
+            event.chat.id, user_id
+        )
+        if not pending:
+            return
+        if pending["expires_at"] and pending["expires_at"] <= datetime.now(timezone.utc):
+            await conn.execute("DELETE FROM pending_mutes WHERE chat_id=$1 AND user_id=$2",event.chat.id,user_id)
+            return
+    try:
+        await bot.restrict_chat_member(
+            event.chat.id, user_id,
+            ChatPermissions(can_send_messages=False),
+            until_date=pending["expires_at"]
+        )
+    except (TelegramBadRequest, TelegramForbiddenError):
+        return
+    async with db.pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO punishments(chat_id,user_id,kind,reason,moderator_id,expires_at)
+               VALUES($1,$2,'mute',$3,$4,$5)""",
+            event.chat.id,user_id,pending["reason"],pending["moderator_id"],pending["expires_at"]
+        )
+        await conn.execute("DELETE FROM pending_mutes WHERE chat_id=$1 AND user_id=$2",event.chat.id,user_id)
+    await db.log(pending["moderator_id"],"queued_mute_applied",event.chat.id,user_id,
+                 {"reason":pending["reason"]})
