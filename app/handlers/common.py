@@ -388,8 +388,24 @@ async def wizard_buttons(q: CallbackQuery, db, bot: Bot):
                     q.message.chat.id,target["id"],reason,q.from_user.id)
         elif action=="mute":
             until=datetime.now(timezone.utc)+timedelta(seconds=state["duration"])
-            await bot.restrict_chat_member(q.message.chat.id,target["id"],ChatPermissions(can_send_messages=False),until_date=until)
-            await save_punishment(db,q,target["id"],"mute",reason,until)
+            try:
+                member=await bot.get_chat_member(q.message.chat.id,target["id"])
+                absent=member.status in (ChatMemberStatus.LEFT,ChatMemberStatus.KICKED)
+            except (TelegramBadRequest,TelegramForbiddenError):
+                absent=True
+            if absent:
+                async with db.pool.acquire() as c:
+                    await c.execute(
+                        """INSERT INTO pending_mutes(chat_id,user_id,reason,moderator_id,expires_at)
+                           VALUES($1,$2,$3,$4,$5)
+                           ON CONFLICT(chat_id,user_id) DO UPDATE SET reason=EXCLUDED.reason,
+                             moderator_id=EXCLUDED.moderator_id,expires_at=EXCLUDED.expires_at,created_at=NOW()""",
+                        q.message.chat.id,target["id"],reason,q.from_user.id,until
+                    )
+                await db.log(q.from_user.id,"mute_queued",q.message.chat.id,target["id"],{"reason":reason,"expires_at":until.isoformat()})
+            else:
+                await bot.restrict_chat_member(q.message.chat.id,target["id"],ChatPermissions(can_send_messages=False),until_date=until)
+                await save_punishment(db,q,target["id"],"mute",reason,until)
         elif action=="ban":
             until=datetime.now(timezone.utc)+timedelta(seconds=state["duration"])
             await bot.ban_chat_member(q.message.chat.id,target["id"],until_date=until)
@@ -401,6 +417,8 @@ async def wizard_buttons(q: CallbackQuery, db, bot: Bot):
         elif action=="unmute":
             chat=await bot.get_chat(q.message.chat.id)
             await bot.restrict_chat_member(q.message.chat.id,target["id"],chat.permissions or ChatPermissions(can_send_messages=True))
+            async with db.pool.acquire() as c:
+                await c.execute("DELETE FROM pending_mutes WHERE chat_id=$1 AND user_id=$2",q.message.chat.id,target["id"])
             await deactivate(db,q.message.chat.id,target["id"],"mute")
         elif action=="unban":
             await bot.unban_chat_member(q.message.chat.id,target["id"],only_if_banned=True)
@@ -417,7 +435,10 @@ async def wizard_buttons(q: CallbackQuery, db, bot: Bot):
     await q.answer()
 
 async def is_admin(bot,chat_id,user_id):
-    member=await bot.get_chat_member(chat_id,user_id)
+    try:
+        member=await bot.get_chat_member(chat_id,user_id)
+    except (TelegramBadRequest,TelegramForbiddenError):
+        return False
     return member.status in (ChatMemberStatus.CREATOR,ChatMemberStatus.ADMINISTRATOR)
 
 async def save_punishment(db,q,user_id,kind,reason,until):
@@ -445,9 +466,7 @@ async def wizard_input(m: Message, db):
             user_id=int(raw)
             async with db.pool.acquire() as c:
                 row=await c.fetchrow("SELECT full_name FROM chat_users WHERE chat_id=$1 AND user_id=$2",m.chat.id,user_id)
-            if not row:
-                await m.answer("Не нашёл пользователя в базе этого чата. Пусть напишет в группе или ответь на его сообщение."); return
-            target={"id":user_id,"name":row["full_name"]}
+            target={"id":user_id,"name":row["full_name"] if row else str(user_id)}
         elif re.fullmatch(r"@[A-Za-z0-9_]{5,32}",raw):
             async with db.pool.acquire() as c:
                 row=await c.fetchrow("SELECT user_id,full_name FROM chat_users WHERE chat_id=$1 AND lower(username)=$2",m.chat.id,raw[1:].lower())

@@ -14,11 +14,22 @@ CREATE TABLE IF NOT EXISTS roles (
     is_system BOOLEAN NOT NULL DEFAULT FALSE
 );
 CREATE TABLE IF NOT EXISTS user_roles (
-    telegram_id BIGINT PRIMARY KEY,
+    telegram_id BIGINT NOT NULL,
     role_id BIGINT NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
     assigned_by BIGINT,
-    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (telegram_id, role_id)
 );
+CREATE TABLE IF NOT EXISTS pending_mutes (
+    chat_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    reason TEXT NOT NULL DEFAULT 'Причина не указана',
+    moderator_id BIGINT NOT NULL,
+    expires_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY(chat_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pending_mutes_expiry ON pending_mutes(expires_at);
 CREATE TABLE IF NOT EXISTS chat_users (
     chat_id BIGINT NOT NULL,
     user_id BIGINT NOT NULL,
@@ -117,6 +128,9 @@ class Database:
         async with self.pool.acquire() as conn:
             await conn.execute(SCHEMA)
             async with conn.transaction():
+                # Preserve existing assignments while migrating to many roles per user.
+                await conn.execute("ALTER TABLE user_roles DROP CONSTRAINT IF EXISTS user_roles_pkey")
+                await conn.execute("ALTER TABLE user_roles ADD CONSTRAINT user_roles_pkey PRIMARY KEY (telegram_id, role_id)")
                 current_owner = await conn.fetchval("SELECT telegram_id FROM bot_owner WHERE id=1 FOR UPDATE")
                 if current_owner is None:
                     if initial_owner_id is None:
@@ -134,7 +148,7 @@ class Database:
                 deputy_role = await conn.fetchval("SELECT id FROM roles WHERE name='deputy'")
                 await conn.execute(
                     """INSERT INTO user_roles(telegram_id,role_id) VALUES($1,$2)
-                       ON CONFLICT(telegram_id) DO UPDATE SET role_id=EXCLUDED.role_id""",
+                       ON CONFLICT(telegram_id,role_id) DO NOTHING""",
                     current_owner, owner_role
                 )
                 # Remove stale wildcard owner roles left by earlier ownership transfers.
@@ -159,8 +173,15 @@ class Database:
             return {"*": True}
         async with self.pool.acquire() as conn:
             value = await conn.fetchval(
-                """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
-                   WHERE ur.telegram_id=$1""", user_id
+                """SELECT COALESCE(jsonb_object_agg(permission_key, permission_value), '{}'::jsonb)
+                   FROM (
+                       SELECT item.key AS permission_key, to_jsonb(bool_or(item.value::boolean)) AS permission_value
+                       FROM user_roles ur
+                       JOIN roles r ON r.id=ur.role_id
+                       CROSS JOIN LATERAL jsonb_each_text(r.permissions) AS item(key,value)
+                       WHERE ur.telegram_id=$1
+                       GROUP BY item.key
+                   ) merged""", user_id
             )
         return dict(value or {})
 
