@@ -1,3 +1,4 @@
+import json
 import asyncpg
 
 SCHEMA = """
@@ -6,21 +7,18 @@ CREATE TABLE IF NOT EXISTS bot_owner (
     telegram_id BIGINT NOT NULL,
     changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS roles (
     id BIGSERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
     permissions JSONB NOT NULL DEFAULT '{}'::jsonb,
     is_system BOOLEAN NOT NULL DEFAULT FALSE
 );
-
 CREATE TABLE IF NOT EXISTS user_roles (
     telegram_id BIGINT PRIMARY KEY,
     role_id BIGINT NOT NULL REFERENCES roles(id) ON DELETE RESTRICT,
     assigned_by BIGINT,
     assigned_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
 CREATE TABLE IF NOT EXISTS punishments (
     id BIGSERIAL PRIMARY KEY,
     chat_id BIGINT NOT NULL,
@@ -32,7 +30,6 @@ CREATE TABLE IF NOT EXISTS punishments (
     expires_at TIMESTAMPTZ,
     active BOOLEAN NOT NULL DEFAULT TRUE
 );
-
 CREATE TABLE IF NOT EXISTS moderation_log (
     id BIGSERIAL PRIMARY KEY,
     chat_id BIGINT,
@@ -42,12 +39,7 @@ CREATE TABLE IF NOT EXISTS moderation_log (
     details JSONB NOT NULL DEFAULT '{}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-CREATE TABLE IF NOT EXISTS settings (
-    key TEXT PRIMARY KEY,
-    value JSONB NOT NULL
-);
-
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS owner_transfer (
     id BIGSERIAL PRIMARY KEY,
     from_user BIGINT NOT NULL,
@@ -56,13 +48,24 @@ CREATE TABLE IF NOT EXISTS owner_transfer (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
 );
-
+CREATE TABLE IF NOT EXISTS chat_settings (
+    chat_id BIGINT PRIMARY KEY,
+    antiflood_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    max_messages INTEGER NOT NULL DEFAULT 6,
+    interval_seconds INTEGER NOT NULL DEFAULT 8,
+    delete_flood BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_punishments_chat_user_active ON punishments(chat_id,user_id,kind) WHERE active=TRUE;
+CREATE INDEX IF NOT EXISTS idx_modlog_chat_created ON moderation_log(chat_id,created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_owner_transfer_pending ON owner_transfer(status,expires_at);
 INSERT INTO roles(name, permissions, is_system) VALUES
 ('owner', '{"*": true}', TRUE),
-('deputy', '{"roles.manage": true, "moderation.manage": true, "settings.manage": true}', TRUE),
-('moderator', '{"warn": true, "mute": true, "ban": true, "unban": true}', TRUE),
+('deputy', '{"roles.manage": true, "moderation.manage": true, "settings.manage": true, "warn": true, "mute": true, "ban": true, "unban": true, "kick": true}', TRUE),
+('moderator', '{"warn": true, "mute": true, "ban": true, "unban": true, "kick": true, "moderation.manage": true}', TRUE),
 ('helper', '{"warn": true}', TRUE)
-ON CONFLICT (name) DO NOTHING;
+ON CONFLICT (name) DO UPDATE SET permissions=EXCLUDED.permissions WHERE roles.is_system=TRUE;
 """
 
 class Database:
@@ -71,43 +74,62 @@ class Database:
         self.pool: asyncpg.Pool | None = None
 
     async def connect(self):
-        self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=5, command_timeout=30)
+        self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=10, command_timeout=30)
 
     async def initialize(self, initial_owner_id: int | None):
         async with self.pool.acquire() as conn:
             await conn.execute(SCHEMA)
-            owner_exists = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM bot_owner WHERE id=1)")
-            if not owner_exists:
-                if initial_owner_id is None:
-                    raise RuntimeError("Set INITIAL_OWNER_ID to your Telegram numeric user ID for first startup")
-                await conn.execute(
-                    "INSERT INTO bot_owner(id, telegram_id) VALUES(1, $1)",
-                    initial_owner_id
-                )
+            async with conn.transaction():
+                current_owner = await conn.fetchval("SELECT telegram_id FROM bot_owner WHERE id=1 FOR UPDATE")
+                if current_owner is None:
+                    if initial_owner_id is None:
+                        raise RuntimeError("Set INITIAL_OWNER_ID for the first database startup")
+                    await conn.execute("INSERT INTO bot_owner(id,telegram_id) VALUES(1,$1)", initial_owner_id)
+                    current_owner = initial_owner_id
                 owner_role = await conn.fetchval("SELECT id FROM roles WHERE name='owner'")
+                deputy_role = await conn.fetchval("SELECT id FROM roles WHERE name='deputy'")
                 await conn.execute(
-                    """INSERT INTO user_roles(telegram_id, role_id)
-                       VALUES($1, $2) ON CONFLICT (telegram_id) DO UPDATE SET role_id=EXCLUDED.role_id""",
-                    initial_owner_id, owner_role
+                    """INSERT INTO user_roles(telegram_id,role_id) VALUES($1,$2)
+                       ON CONFLICT(telegram_id) DO UPDATE SET role_id=EXCLUDED.role_id""",
+                    current_owner, owner_role
+                )
+                # Remove stale wildcard owner roles left by earlier ownership transfers.
+                await conn.execute(
+                    """UPDATE user_roles SET role_id=$1
+                       WHERE role_id=$2 AND telegram_id<>$3""",
+                    deputy_role, owner_role, current_owner
                 )
 
     async def is_owner(self, user_id: int) -> bool:
         async with self.pool.acquire() as conn:
-            return await conn.fetchval(
+            return bool(await conn.fetchval(
                 "SELECT EXISTS(SELECT 1 FROM bot_owner WHERE id=1 AND telegram_id=$1)", user_id
-            )
+            ))
 
     async def get_owner(self) -> int | None:
         async with self.pool.acquire() as conn:
             return await conn.fetchval("SELECT telegram_id FROM bot_owner WHERE id=1")
 
+    async def permissions(self, user_id: int) -> dict:
+        if await self.is_owner(user_id):
+            return {"*": True}
+        async with self.pool.acquire() as conn:
+            value = await conn.fetchval(
+                """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+                   WHERE ur.telegram_id=$1""", user_id
+            )
+        return dict(value or {})
+
+    async def has_permission(self, user_id: int, permission: str) -> bool:
+        p = await self.permissions(user_id)
+        return bool(p.get("*") or p.get(permission))
+
     async def log(self, actor_id: int, action: str, chat_id=None, target_id=None, details=None):
-        import json
         async with self.pool.acquire() as conn:
             await conn.execute(
-                """INSERT INTO moderation_log(chat_id, actor_id, target_id, action, details)
+                """INSERT INTO moderation_log(chat_id,actor_id,target_id,action,details)
                    VALUES($1,$2,$3,$4,$5::jsonb)""",
-                chat_id, actor_id, target_id, action, json.dumps(details or {})
+                chat_id, actor_id, target_id, action, json.dumps(details or {}, ensure_ascii=False)
             )
 
     async def close(self):
