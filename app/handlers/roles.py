@@ -342,7 +342,7 @@ async def role_text_input(m: Message, db):
         await m.answer(f"✅ Роль <b>{html.escape(name)}</b> создана. Она уже добавлена в список ролей.", reply_markup=role_menu_keyboard())
         return
     if step in ("assign_target", "remove_target"):
-        target_id, full_name = await role_target(m, db, (m.text or "").strip())
+        target_id, full_name = await role_target(m, db, None if m.reply_to_message else (m.text or "").strip())
         if not target_id:
             return
         if target_id == await db.get_owner():
@@ -358,6 +358,9 @@ async def role_text_input(m: Message, db):
                 if not result.endswith(" 0") else "У этого пользователя не было роли.",
                 reply_markup=role_menu_keyboard()
             )
+            return
+        if target_id == m.from_user.id:
+            await m.answer("Нельзя менять собственную роль через это меню.")
             return
         state["target"] = {"id": target_id, "name": full_name or str(target_id)}
         state["step"] = "choose_role"
