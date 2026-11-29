@@ -1,41 +1,35 @@
-# ModerationBot
+# FrostyVibe Moderation Bot
 
-Telegram chat moderation bot built with Python, aiogram 3 and PostgreSQL.
+Telegram group moderation bot built with Python, aiogram 3 and PostgreSQL.
 
-## Environment variables
+## Features
+- Reply-based warnings, warning list/removal, mute/unmute, ban/unban, kick.
+- Temporary mute and ban durations: `10m`, `2h`, `1d`, `1w`.
+- Moderation audit log.
+- Internal owner independent from BotFather and confirmed owner transfer.
+- System roles: owner, deputy, moderator, helper; role assignment commands.
+- Inline control panel.
+- Configurable anti-flood with conservative delete-only behavior.
+- Additive, idempotent PostgreSQL initialization; existing records are retained.
 
-- `BOT_TOKEN` — token from BotFather.
-- `DATABASE_URL` — PostgreSQL connection string supplied by the hosting provider.
-- `INITIAL_OWNER_ID` — your numeric Telegram user ID, required only on the first database initialization.
+## Environment
+Set `BOT_TOKEN`, `DATABASE_URL`, and `INITIAL_OWNER_ID` in EthioDeploy. INITIAL_OWNER_ID is needed only for a completely empty database. Never commit secrets.
 
-Do not commit `.env` or publish your bot token.
+## Deploy
+Background Worker start command: `python main.py`.
+The bot needs group administrator permissions to delete messages, restrict members and ban members.
 
-## Run locally
+## Commands
+- `/warn reason`, `/warnings`, `/unwarn ID` — reply to a user's message.
+- `/mute 10m reason`, `/unmute` — reply to a user's message.
+- `/ban 1d reason`, `/unban`, `/kick reason` — reply to a user's message.
+- `/modlog` — recent group actions.
+- `/roles`, `/setrole TELEGRAM_ID ROLE`, `/delrole TELEGRAM_ID`.
+- `/antiflood on|off`, `/floodlimit 6 8`.
+- `/panel`, `/help`, `/owner`, `/transfer_owner TELEGRAM_ID`.
 
-```bash
-python -m venv .venv
-# Windows: .venv\Scripts\activate
-# Linux/macOS: source .venv/bin/activate
-pip install -r requirements.txt
-python main.py
-```
-
-## EthioDeploy
-
-Create a Python Background Worker, connect this repository, and set the start command to:
-
-```bash
-python main.py
-```
-
-Add the three environment variables in the service settings. Attach a PostgreSQL database and use its connection string as `DATABASE_URL`.
-
-## Current foundation
-
-- PostgreSQL schema and connection pool.
-- Internal owner independent from BotFather ownership.
-- Owner transfer request with recipient confirmation.
-- System roles and JSON permissions foundation.
-- Warning command and moderation audit log.
-
-This is the initial foundation. Add Telegram group administrator rights to the bot before testing moderation commands.
+## Important limitations
+- Anti-flood currently deletes bursts; it does not automatically punish users.
+- Unmute restores the group's default permissions and cannot preserve custom restrictions that existed before the bot's mute.
+- Moderation targets must be selected by replying to a message.
+- Validate all features in a separate test group before replacing another moderation bot.
