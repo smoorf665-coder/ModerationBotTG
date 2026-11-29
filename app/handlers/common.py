@@ -25,13 +25,13 @@ async def start(m:Message,db):
 @router.message(Command("help"))
 async def help_cmd(m:Message):
     await m.answer(
-        "<b>Модерация (ответом на сообщение)</b>\n"
-        "/warn причина — предупреждение\n/warnings — список предупреждений\n"
-        "/unwarn ID — снять предупреждение\n/mute 10m причина — мут\n"
-        "/unmute — снять мут\n/ban 1d причина — бан\n/unban — разбан\n"
-        "/kick причина — исключить\n/modlog — журнал\n\n"
+        "<b>Модерация (ответом, @username или ID)</b>\n"
+        "/warn @username причина — предупреждение\n/warnings @username — список предупреждений\n"
+        "/unwarn @username ID — снять предупреждение\n/mute @username 10m причина — мут\n"
+        "/unmute @username — снять мут\n/ban @username 1d причина — бан\n/unban @username — разбан\n"
+        "/kick @username причина — исключить\n/modlog — журнал\n/userinfo @username — карточка пользователя\n\n"
         "<b>Управление</b>\n/roles — роли\n/setrole ID роль — назначить\n"
-        "/delrole ID — снять роль\n/antiflood on|off — антифлуд\n"
+        "/delrole @username — снять роль\n/antiflood on|off — антифлуд\n"
         "/floodlimit число интервал_сек — порог антифлуда\n"
         "/owner · /transfer_owner ID · /panel\n\n"
         "<b>Защита чата</b>\n"
