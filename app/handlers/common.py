@@ -33,13 +33,13 @@ async def help_cmd(m:Message):
         "<b>Управление</b>\n/roles — роли\n/setrole ID роль — назначить\n"
         "/delrole ID — снять роль\n/antiflood on|off — антифлуд\n"
         "/floodlimit число интервал_сек — порог антифлуда\n"
-        "/owner · /transfer_owner ID · /panel\\n\\n"
-        "<b>Защита чата</b>\\n"
-        "/media photo|video|gif|sticker|voice|videonote|document|audio on|off — ограничения медиа\\n"
-        "/antiraid on|off — защита от массовых вступлений\\n"
-        "/antiraid on 8 20 — порог: 8 вступлений за 20 секунд\\n"
-        "/badwords on|off — фильтр оскорблений\\n"
-        "/badword_action delete|warn|mute [10m|1h|1d] — действие фильтра\\n"
+        "/owner · /transfer_owner ID · /panel\n\n"
+        "<b>Защита чата</b>\n"
+        "/media photo|video|gif|sticker|voice|videonote|document|audio on|off — ограничения медиа\n"
+        "/antiraid on|off — защита от массовых вступлений\n"
+        "/antiraid on 8 20 — порог: 8 вступлений за 20 секунд\n"
+        "/badwords on|off — фильтр оскорблений\n"
+        "/badword_action delete|warn|mute [10m|1h|1d] — действие фильтра\n"
         "/badword_add слово · /badword_del слово — список слов")
 
 @router.message(Command("panel"))
