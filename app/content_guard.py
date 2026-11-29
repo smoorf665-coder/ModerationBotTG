@@ -23,7 +23,9 @@ BUILTIN_BAD_WORDS = {
 MEDIA_TYPES = {
     "photo": "photo", "video": "video", "gif": "animation",
     "sticker": "sticker", "voice": "voice", "videonote": "video_note",
-    "document": "document", "audio": "audio",
+    "document": "document", "audio": "audio", "contact": "contact",
+    "location": "location", "venue": "venue", "poll": "poll",
+    "dice": "dice", "game": "game",
 }
 DEFAULT_MEDIA = {key: False for key in MEDIA_TYPES}
 
@@ -102,17 +104,21 @@ class ContentGuard(BaseMiddleware):
         db, bot = data.get("db"), data.get("bot")
         if db is None or bot is None:
             return await handler(event, data)
-        if await is_exempt(bot, event.chat.id, event.from_user.id):
-            return await handler(event, data)
-
         async with db.pool.acquire() as conn:
             row = await conn.fetchrow(
                 "SELECT media_rules,badwords_enabled,badword_action,mute_seconds FROM content_guard_settings WHERE chat_id=$1",
                 event.chat.id,
             )
+            if row is None:
+                return await handler(event, data)
+            rules = dict(row["media_rules"] or {})
+            if not row["badwords_enabled"] and not any(rules.values()):
+                return await handler(event, data)
             words = await conn.fetch(
                 "SELECT word FROM banned_words WHERE chat_id=$1 AND enabled=TRUE", event.chat.id
             )
+        if await is_exempt(bot, event.chat.id, event.from_user.id):
+            return await handler(event, data)
         if row:
             rules = dict(row["media_rules"] or {})
             for key, field in MEDIA_TYPES.items():
