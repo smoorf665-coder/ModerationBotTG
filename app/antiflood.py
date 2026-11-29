@@ -27,18 +27,21 @@ class AntiFlood(BaseMiddleware):
             member=await bot.get_chat_member(event.chat.id,event.from_user.id)
             if member.status in (ChatMemberStatus.CREATOR,ChatMemberStatus.ADMINISTRATOR):
                 return await handler(event,data)
-            key=(event.chat.id,event.from_user.id); now=time.monotonic(); q=self.events[key]
-            while q and now-q[0]>interval:q.popleft()
-            q.append(now)
-            if len(q)<=maximum:
-                return await handler(event,data)
-            q.clear()
-            try:
-                await event.delete()
-                await event.answer("⏳ Не отправляйте сообщения слишком часто.")
-            except (TelegramBadRequest,TelegramForbiddenError):
-                pass
-            return None
         except Exception:
-            # Anti-flood must never take down message processing.
+            # If configuration or member lookup fails, do not block normal chat messages.
             return await handler(event,data)
+        key=(event.chat.id,event.from_user.id)
+        now=time.monotonic()
+        q=self.events[key]
+        while q and now-q[0]>interval:
+            q.popleft()
+        q.append(now)
+        if len(q)<=maximum:
+            return await handler(event,data)
+        q.clear()
+        try:
+            await event.delete()
+            await event.answer("⏳ Не отправляйте сообщения слишком часто.")
+        except (TelegramBadRequest,TelegramForbiddenError):
+            pass
+        return None
