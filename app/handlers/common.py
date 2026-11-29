@@ -139,8 +139,11 @@ async def panel_callback(q: CallbackQuery, db):
         await q.answer("Нет доступа к журналу", show_alert=True); return
     if key in ("settings", "protect") and not await db.has_permission(q.from_user.id, "settings.manage"):
         await q.answer("Нет доступа к настройкам", show_alert=True); return
-    if key == "mod" and not any([await db.has_permission(q.from_user.id, p) for p in ("warn", "mute", "ban", "kick", "moderation.manage")]):
+    if key == "mod" and not any([await db.has_permission(q.from_user.id, p) for p in ("warn", "mute", "ban", "kick", "unban", "moderation.manage")]):
         await q.answer("Нет доступа к модерации", show_alert=True); return
+    if key == "owner" and not await db.is_owner(q.from_user.id):
+        await q.answer("Этот раздел доступен только владельцу.", show_alert=True)
+        return
     if key == "home":
         text = "✦ <b>FROSTYVIBE · CONTROL CENTER</b>\n\nВыберите раздел управления:"
         markup = await main_keyboard_for(db, q.from_user.id)
@@ -203,7 +206,7 @@ async def config_menu(q: CallbackQuery, db):
         elif key == "media":
             row = await c.fetchrow("SELECT media_rules FROM content_guard_settings WHERE chat_id=$1", chat_id)
             rules = dict(row["media_rules"] or {}) if row else {}
-            labels = [("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("document","Документы"),("audio","Аудио")]
+            labels = [("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("videonote","Видео-кружки"),("document","Документы"),("audio","Аудио"),("contact","Контакты"),("location","Геолокация"),("venue","Места"),("poll","Опросы"),("dice","Кубики"),("game","Игры")]
             rows = [[(f"{'🚫' if rules.get(k) else '✅'} {label}", f"media:{k}")] for k,label in labels]
             rows.append([("⬅️ Назад","p:protect")])
             text = "🖼 <b>Ограничения медиа</b>\nНажми на тип, чтобы переключить запрет."
@@ -305,7 +308,7 @@ async def media_toggle(q: CallbackQuery, db):
     async with db.pool.acquire() as c:
         row=await c.fetchrow("SELECT media_rules FROM content_guard_settings WHERE chat_id=$1",q.message.chat.id)
     rules=dict(row["media_rules"] or {})
-    labels=[("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("document","Документы"),("audio","Аудио")]
+    labels=[("photo","Фото"),("video","Видео"),("gif","GIF"),("sticker","Стикеры"),("voice","Голосовые"),("videonote","Видео-кружки"),("document","Документы"),("audio","Аудио"),("contact","Контакты"),("location","Геолокация"),("venue","Места"),("poll","Опросы"),("dice","Кубики"),("game","Игры")]
     rows=[[(f"{'🚫' if rules.get(k) else '✅'} {label}",f"media:{k}")] for k,label in labels]
     rows.append([("⬅️ Назад","p:protect")])
     await q.message.edit_reply_markup(reply_markup=kb(rows))
