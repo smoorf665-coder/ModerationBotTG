@@ -11,6 +11,15 @@ from aiogram.types import Message, ChatPermissions, ChatMemberUpdated
 
 router = Router()
 
+# Starter dictionary; admins can extend it per chat with /badword_add.
+# Word-boundary matching helps avoid accidental matches.
+BUILTIN_BAD_WORDS = {
+    "блять", "блядь", "бля", "сука", "сучка", "хуй", "хуи", "хуев",
+    "хер", "пизда", "пиздец", "ебать", "ебал", "еблан", "долбоеб",
+    "мудак", "мудила", "гандон", "говно", "нахуй", "похуй", "fuck",
+    "fucking", "shit", "bitch", "asshole", "motherfucker"
+}
+
 MEDIA_TYPES = {
     "photo": "photo", "video": "video", "gif": "animation",
     "sticker": "sticker", "voice": "voice", "videonote": "video_note",
