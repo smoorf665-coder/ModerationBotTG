@@ -65,7 +65,7 @@ INSERT INTO roles(name, permissions, is_system) VALUES
 ('deputy', '{"roles.manage": true, "moderation.manage": true, "settings.manage": true, "warn": true, "mute": true, "ban": true, "unban": true, "kick": true}', TRUE),
 ('moderator', '{"warn": true, "mute": true, "ban": true, "unban": true, "kick": true, "moderation.manage": true}', TRUE),
 ('helper', '{"warn": true}', TRUE)
-ON CONFLICT (name) DO NOTHING;
+ON CONFLICT (name) DO UPDATE SET permissions=EXCLUDED.permissions WHERE roles.is_system=TRUE;
 """
 
 class Database:
