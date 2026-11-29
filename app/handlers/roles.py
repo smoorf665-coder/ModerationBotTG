@@ -32,7 +32,8 @@ def kb(rows):
 
 def role_menu_keyboard():
     return kb([
-        [("➕ Выдать роль", "role:assign"), ("➕ Создать роль", "role:create")],
+        [("➕ Выдать роль", "role:assign"), ("➖ Снять роль", "role:remove")],
+        [("🆕 Создать роль", "role:create")],
         [("⚙️ Настроить права ролей", "role:list:edit")],
         [("👤 Список ролей и участников", "role:list:users")],
         [("⬅️ Назад", "p:home")],
@@ -150,12 +151,7 @@ async def role_list(q: CallbackQuery, db):
     await q.answer()
 
 
-@router.callback_query(F.data.startswith("role:edit:"))
-async def role_edit(q: CallbackQuery, db):
-    if not await allowed(db, q.from_user.id):
-        await q.answer("Нет доступа", show_alert=True)
-        return
-    role_id = int(q.data.rsplit(":", 1)[1])
+async def render_role_editor(q: CallbackQuery, db, role_id: int):
     async with db.pool.acquire() as c:
         role = await c.fetchrow("SELECT id,name,permissions,is_system FROM roles WHERE id=$1", role_id)
     if not role or role["name"] == "owner":
@@ -165,18 +161,25 @@ async def role_edit(q: CallbackQuery, db):
     rows = []
     for key, label in PERMISSIONS.items():
         enabled = bool(permissions.get(key))
-        locked = key in PROTECTED_PERMISSIONS and not await db.is_owner(q.from_user.id)
-        caption = ("🔒 " if locked else ("✅ " if enabled else "⬜ ")) + label
+        caption = ("✅ " if enabled else "⬜ ") + label
         rows.append([(caption, f"role:perm:{role_id}:{key}")])
     if not role["is_system"]:
         rows.append([("🗑 Удалить роль", f"role:delete:{role_id}")])
     rows.append([("⬅️ К списку ролей", "role:list:edit")])
     await q.message.edit_text(
-        f"⚙️ <b>Права роли: {html.escape(role['name'])}</b>\nНажимай на разрешения, чтобы включать и выключать их. 🔒 — доступно только владельцу.",
+        f"⚙️ <b>Права роли: {html.escape(role['name'])}</b>\\nНажимай на разрешения, чтобы включать и выключать их.",
         reply_markup=kb(rows)
     )
-    await q.answer()
 
+
+@router.callback_query(F.data.startswith("role:edit:"))
+async def role_edit(q: CallbackQuery, db):
+    if not await db.is_owner(q.from_user.id):
+        await q.answer("Настраивать права ролей может только владелец.", show_alert=True)
+        return
+    role_id = int(q.data.rsplit(":", 1)[1])
+    await render_role_editor(q, db, role_id)
+    await q.answer()
 
 @router.callback_query(F.data.startswith("role:perm:"))
 async def role_permission_toggle(q: CallbackQuery, db):
@@ -191,8 +194,8 @@ async def role_permission_toggle(q: CallbackQuery, db):
     if permission not in PERMISSIONS:
         await q.answer("Неизвестное разрешение.", show_alert=True)
         return
-    if permission in PROTECTED_PERMISSIONS and not await db.is_owner(q.from_user.id):
-        await q.answer("Эти права может выдавать только владелец.", show_alert=True)
+    if not await db.is_owner(q.from_user.id):
+        await q.answer("Изменять права ролей может только владелец.", show_alert=True)
         return
     async with db.pool.acquire() as c:
         role = await c.fetchrow("SELECT name,permissions FROM roles WHERE id=$1", role_id)
@@ -204,9 +207,7 @@ async def role_permission_toggle(q: CallbackQuery, db):
         await c.execute("UPDATE roles SET permissions=$2::jsonb WHERE id=$1",
                         role_id, __import__("json").dumps(permissions, ensure_ascii=False))
     await q.answer("Право включено" if permissions[permission] else "Право выключено")
-    # Re-render the same role editor.
-    q.data = f"role:edit:{role_id}"
-    await role_edit(q, db)
+    await render_role_editor(q, db, role_id)
 
 
 @router.callback_query(F.data.startswith("role:delete:"))
@@ -265,9 +266,14 @@ async def role_assign_select(q: CallbackQuery, db):
         await q.answer("Нельзя менять роль владельца.", show_alert=True)
         return
     async with db.pool.acquire() as c:
-        role = await c.fetchrow("SELECT id,name FROM roles WHERE id=$1 AND name <> 'owner'", role_id)
+        role = await c.fetchrow("SELECT id,name,permissions FROM roles WHERE id=$1 AND name <> 'owner'", role_id)
         if not role:
             await q.answer("Роль не найдена.", show_alert=True)
+            return
+        role_permissions = {k for k, v in dict(role["permissions"] or {}).items() if v and k in PERMISSIONS}
+        actor_permissions = set((await db.permissions(q.from_user.id)).keys())
+        if not await db.is_owner(q.from_user.id) and not role_permissions.issubset(actor_permissions):
+            await q.answer("Нельзя выдать роль с правами выше твоих.", show_alert=True)
             return
         await c.execute(
             """INSERT INTO user_roles(telegram_id,role_id,assigned_by)
@@ -386,9 +392,14 @@ async def set_role(m: Message, db, bot):
         await m.answer("Нельзя назначить или изменить роль владельца.")
         return
     async with db.pool.acquire() as c:
-        role = await c.fetchrow("SELECT id FROM roles WHERE name=$1", role_name)
+        role = await c.fetchrow("SELECT id,permissions FROM roles WHERE name=$1", role_name)
         if not role:
             await m.answer("Такой роли нет. Посмотри /roles.")
+            return
+        role_permissions = {k for k, v in dict(role["permissions"] or {}).items() if v and k in PERMISSIONS}
+        actor_permissions = set((await db.permissions(m.from_user.id)).keys())
+        if not await db.is_owner(m.from_user.id) and not role_permissions.issubset(actor_permissions):
+            await m.answer("Нельзя выдать роль с правами выше твоих.")
             return
         await c.execute(
             """INSERT INTO user_roles(telegram_id,role_id,assigned_by)
