@@ -126,7 +126,7 @@ class ContentGuard(BaseMiddleware):
                 candidates.update(item["word"] for item in words)
                 for candidate in candidates:
                     term = normalize(candidate)
-                    if term and re.search(r"(?<!\\w)" + re.escape(term) + r"(?!\\w)", normalized):
+                    if term and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", normalized):
                         await apply_violation(
                             event, db,
                             {"action": row["badword_action"], "mute_seconds": row["mute_seconds"]},
