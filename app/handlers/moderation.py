@@ -26,7 +26,7 @@ class Target:
         return f'<a href="tg://user?id={self.id}">{label}</a>'
 
 PERMISSION = {"warn":"warn","warnings":"warn","unwarn":"warn","mute":"mute","unmute":"mute",
-              "ban":"ban","unban":"unban","kick":"kick","modlog":"moderation.manage"}
+              "ban":"ban","unban":"unban","kick":"kick","modlog":"moderation.manage","userinfo":"moderation.manage"}
 
 async def allowed(message: Message, db, permission: str) -> bool:
     if message.chat.type == "private":
@@ -239,3 +239,34 @@ async def modlog(m:Message,db):
         f"{r['created_at']:%d.%m %H:%M} — {html.escape(r['action'])} — <a href=\"tg://user?id={r['actor_id']}\">модератор</a> → "+
         (f"<a href=\"tg://user?id={r['target_id']}\">пользователь</a>" if r['target_id'] else "—")
         for r in rows))
+
+@router.message(Command("userinfo"))
+async def userinfo(m:Message,db,bot:Bot):
+    if not await allowed(m,db,"moderation.manage"):return
+    t,_=await resolve_target(m,db,split_args(m))
+    if not t:return
+    try:
+        member=await bot.get_chat_member(m.chat.id,t.id)
+        status={
+            ChatMemberStatus.CREATOR:"Создатель",
+            ChatMemberStatus.ADMINISTRATOR:"Администратор",
+            ChatMemberStatus.MEMBER:"Участник",
+            ChatMemberStatus.RESTRICTED:"Ограничен",
+            ChatMemberStatus.LEFT:"Не состоит в чате",
+            ChatMemberStatus.KICKED:"Заблокирован"
+        }.get(member.status,str(member.status))
+        async with db.pool.acquire() as conn:
+            warns=await conn.fetchval("""SELECT COUNT(*) FROM punishments
+                WHERE chat_id=$1 AND user_id=$2 AND kind='warn' AND active=TRUE""",m.chat.id,t.id)
+            recent=await conn.fetch("""SELECT kind,reason,created_at FROM punishments
+                WHERE chat_id=$1 AND user_id=$2 ORDER BY id DESC LIMIT 5""",m.chat.id,t.id)
+        recent_text="\\n".join(f"• {html.escape(r['kind'])}: {html.escape(r['reason'])} ({r['created_at']:%d.%m.%Y})" for r in recent) or "Нет"
+        username=f"\\nUsername: @{html.escape(t.username)}" if t.username else ""
+        await m.answer(
+            f"<b>Информация о пользователе</b>\\n"
+            f"Профиль: {t.mention}\\nID: <code>{t.id}</code>{username}\\n"
+            f"Статус: <b>{status}</b>\\nАктивных предупреждений: <b>{warns}</b>\\n"
+            f"<b>Последние наказания:</b>\\n{recent_text}"
+        )
+    except (TelegramBadRequest,TelegramForbiddenError) as e:
+        await m.answer(f"Не удалось получить сведения: {html.escape(str(e))}")
