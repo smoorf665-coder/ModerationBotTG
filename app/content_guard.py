@@ -119,12 +119,14 @@ class ContentGuard(BaseMiddleware):
                 if rules.get(key) and getattr(event, field, None):
                     await apply_violation(event, db, {"action": "delete"}, "media:" + key)
                     return None
-            if row["badwords_enabled"] and words:
+            if row["badwords_enabled"]:
                 text_value = event.text or event.caption or ""
                 normalized = " " + normalize(text_value) + " "
-                for item in words:
-                    term = normalize(item["word"])
-                    if term and re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", normalized):
+                candidates = set(BUILTIN_BAD_WORDS)
+                candidates.update(item["word"] for item in words)
+                for candidate in candidates:
+                    term = normalize(candidate)
+                    if term and re.search(r"(?<!\\w)" + re.escape(term) + r"(?!\\w)", normalized):
                         await apply_violation(
                             event, db,
                             {"action": row["badword_action"], "mute_seconds": row["mute_seconds"]},
