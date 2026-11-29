@@ -57,6 +57,34 @@ CREATE TABLE IF NOT EXISTS chat_settings (
     updated_by BIGINT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+CREATE TABLE IF NOT EXISTS content_guard_settings (
+    chat_id BIGINT PRIMARY KEY,
+    media_rules JSONB NOT NULL DEFAULT '{"photo":false,"video":false,"gif":false,"sticker":false,"voice":false,"videonote":false,"document":false,"audio":false}'::jsonb,
+    badwords_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    badword_action TEXT NOT NULL DEFAULT 'delete' CHECK (badword_action IN ('delete','warn','mute')),
+    mute_seconds INTEGER NOT NULL DEFAULT 600,
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS banned_words (
+    id BIGSERIAL PRIMARY KEY,
+    chat_id BIGINT NOT NULL,
+    word TEXT NOT NULL,
+    added_by BIGINT,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(chat_id,word)
+);
+CREATE TABLE IF NOT EXISTS raid_settings (
+    chat_id BIGINT PRIMARY KEY,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    join_threshold INTEGER NOT NULL DEFAULT 8,
+    interval_seconds INTEGER NOT NULL DEFAULT 20,
+    quarantine_seconds INTEGER NOT NULL DEFAULT 600,
+    updated_by BIGINT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_banned_words_chat_enabled ON banned_words(chat_id) WHERE enabled=TRUE;
 CREATE INDEX IF NOT EXISTS idx_punishments_chat_user_active ON punishments(chat_id,user_id,kind) WHERE active=TRUE;
 CREATE INDEX IF NOT EXISTS idx_modlog_chat_created ON moderation_log(chat_id,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_owner_transfer_pending ON owner_transfer(status,expires_at);
