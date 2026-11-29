@@ -1,4 +1,5 @@
 import html
+import json
 import re
 
 from aiogram import Router, F
@@ -20,6 +21,16 @@ PERMISSIONS = {
 }
 PROTECTED_PERMISSIONS = {"roles.manage", "settings.manage"}
 ROLE_STATES = {}
+
+
+def json_object(value):
+    """Normalize asyncpg JSONB values (str) and already-decoded objects."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            return {}
+    return value if isinstance(value, dict) else {}
 
 
 def kb(rows):
@@ -56,7 +67,7 @@ async def show_roles(q, db, mode="edit"):
         return
     buttons = []
     for row in rows[:40]:
-        active = sum(1 for value in dict(row["permissions"] or {}).values() if value)
+        active = sum(1 for value in json_object(row["permissions"]).values() if value)
         label = ("🛠" if row["is_system"] else "✦") + f" {row['name']} · {active} прав"
         action = "role:edit:" if mode == "edit" else "role:users:"
         buttons.append([(label, action + str(row["id"]))])
@@ -104,7 +115,7 @@ async def list_roles(m: Message, db):
         rows = await c.fetch("SELECT name,permissions,is_system FROM roles ORDER BY is_system DESC,name")
     lines = []
     for row in rows:
-        active = [PERMISSIONS.get(k, k) for k, v in dict(row["permissions"] or {}).items() if v and k in PERMISSIONS]
+        active = [PERMISSIONS.get(k, k) for k, v in json_object(row["permissions"]).items() if v and k in PERMISSIONS]
         lines.append(f"• <b>{html.escape(row['name'])}</b> — {', '.join(active) if active else 'без прав'}")
     await m.answer("👥 <b>РОЛИ СЕРВЕРА</b>\n\n" + "\n".join(lines), reply_markup=role_menu_keyboard(await db.is_owner(m.from_user.id)))
 
@@ -166,7 +177,7 @@ async def render_role_editor(q: CallbackQuery, db, role_id: int):
     if not role or role["name"] == "owner":
         await q.answer("Эту роль нельзя редактировать.", show_alert=True)
         return
-    permissions = dict(role["permissions"] or {})
+    permissions = json_object(role["permissions"])
     rows = []
     for key, label in PERMISSIONS.items():
         enabled = bool(permissions.get(key))
@@ -213,7 +224,7 @@ async def role_permission_toggle(q: CallbackQuery, db):
         if not role or role["name"] == "owner":
             await q.answer("Роль не найдена или защищена.", show_alert=True)
             return
-        permissions = dict(role["permissions"] or {})
+        permissions = json_object(role["permissions"])
         permissions[permission] = not bool(permissions.get(permission))
         await c.execute("UPDATE roles SET permissions=$2::jsonb WHERE id=$1",
                         role_id, __import__("json").dumps(permissions, ensure_ascii=False))
@@ -296,7 +307,7 @@ async def role_assign_select(q: CallbackQuery, db):
         if not role:
             await q.answer("Роль не найдена.", show_alert=True)
             return
-        role_permissions = {k for k, v in dict(role["permissions"] or {}).items() if v and k in PERMISSIONS}
+        role_permissions = {k for k, v in json_object(role["permissions"]).items() if v and k in PERMISSIONS}
         actor_permissions = set((await db.permissions(q.from_user.id)).keys())
         if not await db.is_owner(q.from_user.id) and not role_permissions.issubset(actor_permissions):
             await q.answer("Нельзя выдать роль с правами выше твоих.", show_alert=True)
@@ -387,7 +398,7 @@ async def role_text_input(m: Message, db):
                         """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
                            WHERE ur.telegram_id=$1""", target_id
                     )
-                target_permissions = {k for k, v in (dict(current["permissions"] or {}) if current else {}).items() if v}
+                target_permissions = {k for k, v in (json_object(current["permissions"]) if current else {}).items() if v}
                 actor_permissions = set((await db.permissions(m.from_user.id)).keys())
                 if not target_permissions.issubset(actor_permissions):
                     await m.answer("Нельзя снимать роль с правами выше твоих.")
@@ -442,7 +453,7 @@ async def set_role(m: Message, db, bot):
         if not role:
             await m.answer("Такой роли нет. Посмотри /roles.")
             return
-        role_permissions = {k for k, v in dict(role["permissions"] or {}).items() if v and k in PERMISSIONS}
+        role_permissions = {k for k, v in json_object(role["permissions"]).items() if v and k in PERMISSIONS}
         actor_permissions = set((await db.permissions(m.from_user.id)).keys())
         if not await db.is_owner(m.from_user.id) and not role_permissions.issubset(actor_permissions):
             await m.answer("Нельзя выдать роль с правами выше твоих.")
@@ -476,7 +487,7 @@ async def del_role(m: Message, db):
                 """SELECT r.permissions FROM user_roles ur JOIN roles r ON r.id=ur.role_id
                    WHERE ur.telegram_id=$1""", user_id
             )
-        target_permissions = {k for k, v in dict((current or {}).get("permissions") or {}).items() if v}
+        target_permissions = {k for k, v in json_object((current or {}).get("permissions")).items() if v}
         actor_permissions = set((await db.permissions(m.from_user.id)).keys())
         if not target_permissions.issubset(actor_permissions):
             await m.answer("Нельзя снимать роль с правами выше твоих.")
