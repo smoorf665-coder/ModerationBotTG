@@ -19,7 +19,7 @@ async def clear_wizard(bot, key, chat_id):
         try:
             await bot.delete_message(chat_id, message_id)
         except (TelegramBadRequest, TelegramForbiddenError):
-            pass\n
+            pass
 
 def kb(rows):
     return InlineKeyboardMarkup(inline_keyboard=[
