@@ -163,7 +163,7 @@ async def panel_callback(q: CallbackQuery, db):
         await q.answer("Этот раздел доступен только владельцу.", show_alert=True)
         return
     if key == "home":
-        text = "✦ <b>FROSTYVIBE · CONTROL CENTER</b>\n\nВыберите раздел управления:"
+        text = "✦ <b>LEMOCHIK · CONTROL CENTER</b>\n\nВыберите раздел управления:"
         markup = await main_keyboard_for(db, q.from_user.id)
     elif key == "mod":
         text, markup = "✦ <b>MODERATION CENTER</b>\n\nДоступные действия по твоим разрешениям:", await moderation_keyboard(db, q.from_user.id)
