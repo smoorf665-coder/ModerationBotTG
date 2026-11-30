@@ -473,7 +473,8 @@ async def wizard_input(m: Message, db):
     state=WIZARDS.get(key)
     if not state:
         raise SkipHandler
-    state.setdefault("prompt_ids", [])\n    step=state.get("step")
+    state.setdefault("prompt_ids", [])
+    step=state.get("step")
     if step=="target":
         raw=(m.text or "").strip()
         if m.reply_to_message and m.reply_to_message.from_user:
