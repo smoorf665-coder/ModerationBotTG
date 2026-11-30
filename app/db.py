@@ -68,6 +68,8 @@ CREATE TABLE IF NOT EXISTS owner_transfer (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ NOT NULL
 );
+ALTER TABLE owner_transfer ADD COLUMN IF NOT EXISTS token TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_transfer_token ON owner_transfer(token) WHERE token IS NOT NULL;
 CREATE TABLE IF NOT EXISTS chat_settings (
     chat_id BIGINT PRIMARY KEY,
     antiflood_enabled BOOLEAN NOT NULL DEFAULT TRUE,
