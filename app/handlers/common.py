@@ -142,7 +142,7 @@ async def panel(m: Message, db, bot: Bot):
     if not await can_open_panel(db, m.from_user.id):
         await m.answer("⛔ Нет доступа к панели.")
         return
-    sent = await m.answer("✦ <b>LEMOCHIK · CONTROL CENTER</b>\\n\\nВыберите раздел управления:", reply_markup=await main_keyboard_for(db, m.from_user.id))
+    sent = await m.answer("✦ <b>LEMOCHIK · CONTROL CENTER</b>\n\nВыберите раздел управления:", reply_markup=await main_keyboard_for(db, m.from_user.id))
     PANEL_MESSAGES[key] = sent.message_id
 
 @router.callback_query(F.data.startswith("p:"))
