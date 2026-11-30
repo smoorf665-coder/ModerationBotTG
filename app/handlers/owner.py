@@ -134,6 +134,12 @@ async def accept_owner_link(m: Message, db, bot: Bot):
     parts = (m.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) > 1 else ""
     if not payload.startswith("owner_"):
+        owner = await db.get_owner()
+        await m.answer(
+            "🛡 <b>lemochik · moderation</b>\\n\\n"
+            "Бот запущен. Владелец: <code>" + str(owner) + "</code>.\\n"
+            "Команды: /help · Панель: /panel"
+        )
         return
     token = payload.removeprefix("owner_")
     if not token or len(token) > 64:
