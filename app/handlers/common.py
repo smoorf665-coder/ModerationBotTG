@@ -10,7 +10,16 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.dispatcher.event.bases import SkipHandler
 
 router = Router()
-WIZARDS = {}\nPANEL_MESSAGES = {}\n\nasync def clear_wizard(bot, key, chat_id):\n    state = WIZARDS.pop(key, None) or {}\n    for message_id in state.get('prompt_ids', []):\n        try:\n            await bot.delete_message(chat_id, message_id)\n        except (TelegramBadRequest, TelegramForbiddenError):\n            pass\n
+WIZARDS = {}
+PANEL_MESSAGES = {}
+
+async def clear_wizard(bot, key, chat_id):
+    state = WIZARDS.pop(key, None) or {}
+    for message_id in state.get('prompt_ids', []):
+        try:
+            await bot.delete_message(chat_id, message_id)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            pass\n
 
 def kb(rows):
     return InlineKeyboardMarkup(inline_keyboard=[
