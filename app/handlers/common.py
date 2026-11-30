@@ -11,6 +11,15 @@ from aiogram.dispatcher.event.bases import SkipHandler
 
 router = Router()
 WIZARDS = {}
+PANEL_MESSAGES = {}
+
+async def clear_wizard(bot, key, chat_id):
+    state = WIZARDS.pop(key, None) or {}
+    for message_id in state.get('prompt_ids', []):
+        try:
+            await bot.delete_message(chat_id, message_id)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            pass
 
 def kb(rows):
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -98,7 +107,7 @@ def settings_keyboard():
 async def start(m: Message, db):
     owner = await db.get_owner()
     await m.answer(
-        "🛡 <b>FrostyVibe Moderation</b>\n\n"
+        "🛡 <b>lemochik · moderation</b>\n\n"
         "Бот запущен. Владелец: <code>" + str(owner) + "</code>.\n"
         "Команды: /help · Панель: /panel"
     )
@@ -121,11 +130,20 @@ async def help_cmd(m: Message):
     )
 
 @router.message(Command("panel"))
-async def panel(m: Message, db):
+async def panel(m: Message, db, bot: Bot):
+    key = (m.from_user.id, m.chat.id)
+    await clear_wizard(bot, key, m.chat.id)
+    old_panel_id = PANEL_MESSAGES.pop(key, None)
+    if old_panel_id:
+        try:
+            await bot.delete_message(m.chat.id, old_panel_id)
+        except (TelegramBadRequest, TelegramForbiddenError):
+            pass
     if not await can_open_panel(db, m.from_user.id):
         await m.answer("⛔ Нет доступа к панели.")
         return
-    await m.answer("✦ <b>FROSTYVIBE · CONTROL CENTER</b>\n\nВыберите раздел управления:", reply_markup=await main_keyboard_for(db, m.from_user.id))
+    sent = await m.answer("✦ <b>LEMOCHIK · CONTROL CENTER</b>\n\nВыберите раздел управления:", reply_markup=await main_keyboard_for(db, m.from_user.id))
+    PANEL_MESSAGES[key] = sent.message_id
 
 @router.callback_query(F.data.startswith("p:"))
 async def panel_callback(q: CallbackQuery, db):
@@ -145,7 +163,7 @@ async def panel_callback(q: CallbackQuery, db):
         await q.answer("Этот раздел доступен только владельцу.", show_alert=True)
         return
     if key == "home":
-        text = "✦ <b>FROSTYVIBE · CONTROL CENTER</b>\n\nВыберите раздел управления:"
+        text = "✦ <b>LEMOCHIK · CONTROL CENTER</b>\n\nВыберите раздел управления:"
         markup = await main_keyboard_for(db, q.from_user.id)
     elif key == "mod":
         text, markup = "✦ <b>MODERATION CENTER</b>\n\nДоступные действия по твоим разрешениям:", await moderation_keyboard(db, q.from_user.id)
@@ -322,7 +340,10 @@ async def moderation_action(q: CallbackQuery, db):
         return
     if not await db.has_permission(q.from_user.id,permissions[action]):
         await q.answer("Недостаточно прав",show_alert=True); return
-    WIZARDS[(q.from_user.id,q.message.chat.id)]={"step":"target","action":action}
+    wizard_key = (q.from_user.id, q.message.chat.id)
+    await clear_wizard(q.bot, wizard_key, q.message.chat.id)
+    WIZARDS[wizard_key]={"step":"target","action":action,"prompt_ids":[]}
+    PANEL_MESSAGES[wizard_key] = q.message.message_id
     await q.message.edit_text(
         f"Выбрано действие: <b>{html.escape(action)}</b>\n"
         "Теперь отправь @username или Telegram ID пользователя. Можно также ответить на его сообщение.",
@@ -450,12 +471,18 @@ async def deactivate(db,chat_id,user_id,kind):
     async with db.pool.acquire() as c:
         await c.execute("UPDATE punishments SET active=FALSE WHERE chat_id=$1 AND user_id=$2 AND kind=$3 AND active=TRUE",chat_id,user_id,kind)
 
+async def wizard_answer(m, state, text, **kwargs):
+    message = await m.answer(text, **kwargs)
+    state.setdefault("prompt_ids", []).append(message.message_id)
+    return message
+
 @router.message(F.text & ~F.text.startswith("/"))
 async def wizard_input(m: Message, db):
     key=(m.from_user.id,m.chat.id)
     state=WIZARDS.get(key)
     if not state:
         raise SkipHandler
+    state.setdefault("prompt_ids", [])
     step=state.get("step")
     if step=="target":
         raw=(m.text or "").strip()
@@ -471,7 +498,7 @@ async def wizard_input(m: Message, db):
             async with db.pool.acquire() as c:
                 row=await c.fetchrow("SELECT user_id,full_name FROM chat_users WHERE chat_id=$1 AND lower(username)=$2",m.chat.id,raw[1:].lower())
             if not row:
-                await m.answer("Не нашёл этот @username среди уже замеченных участников. Попроси его написать в группе."); return
+                await wizard_answer(m, state, "Не нашёл этот @username среди уже замеченных участников. Попроси его написать в группе."); return
             target={"id":row["user_id"],"name":row["full_name"]}
         else:
             await m.answer("Отправь @username, числовой ID или ответь на сообщение."); return
